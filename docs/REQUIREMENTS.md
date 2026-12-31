@@ -792,34 +792,125 @@ Terraform, and performance evidence are also implemented and documented.
 
 ------------------------------------------------------------------------
 
-## 15. Six-Week Implementation Plan
+## 15. Development Phases
 
-  -----------------------------------------------------------------------
-  Week                    Focus                   Expected deliverable
-  ----------------------- ----------------------- -----------------------
-  1                       Domain model, API, Go   Engagement API
-                          foundation, in-memory store
+Build and verify the default local showcase end to end before adding
+optional infrastructure. Phases 1-7 shall require neither Docker nor
+external services; Phase 8 is separate optional adapter work.
 
-  2                       Event transport, reward Asynchronous reward
-                          engine, atomic event    processing
-                          publication            
+### Phase 1 --- Go Foundation and Domain
 
-  3                       Payout ledger, HMAC,    Reliable callback
-                          callback retries        delivery
+- Set up the Go module, application entry point, configuration
+  validation, logging, and graceful shutdown.
+- Define publisher, campaign, reward rule, engagement, ledger, outbox,
+  and callback delivery domain types.
+- Define store and event-transport interfaces at the application
+  boundaries.
+- Implement the in-memory store with atomic operations and
+  publisher-scoped event and reward uniqueness.
+- Add unit tests for domain rules, store atomicity, and duplicate
+  handling.
 
-  4                       OAuth2, mTLS, partner   Enterprise partner
-                          simulator               adapter
+**Exit check:** The app starts locally; unit tests pass; a fresh store
+has isolated state and rejects duplicate business records.
 
-  5                       Observability, load     Performance and
-                          tests, profiling        monitoring evidence
+### Phase 2 --- Engagement API and Authentication
 
-  6                       Optional infrastructure Portfolio-ready
-                          adapters, CI/CD,        showcase and
-                          documentation           deployment path
-  -----------------------------------------------------------------------
+- Implement `POST /api/v1/engagements` and health/readiness endpoints.
+- Add mock publisher credentials, publisher-scoped authorization,
+  request validation, timestamp checks, and stable error responses.
+- Record accepted events before returning success; return the same
+  stable result for a duplicate event.
+- Add API tests for valid, malformed, unauthorized, and duplicate
+  requests.
 
-The schedule is an indicative plan and may be adjusted based on
-implementation depth and available weekly development time.
+**Exit check:** API tests prove accepted events are in the in-memory
+store before acknowledgment and invalid requests do not create state.
+
+### Phase 3 --- In-Process Event Flow
+
+- Implement the in-process transport and controllable test hooks for
+  duplicate delivery, paused consumers, and processing failures.
+- Atomically record accepted business state and pending events through
+  the in-memory store.
+- Add bounded workers, backpressure, retry handling, and dead-letter
+  behavior.
+- Add tests for redelivery, worker restart with the same store, and
+  graceful shutdown.
+
+**Exit check:** Injected transport and worker failures do not lose
+accepted work while the process and store remain alive; duplicate
+delivery produces no duplicate business effects.
+
+### Phase 4 --- Reward Rules and Ledger
+
+- Add configurable, versioned campaign and reward rules.
+- Evaluate eligibility deterministically and record ineligible reason
+  codes.
+- Create immutable ledger entries atomically with the reward decision
+  and pending payout event.
+- Add focused tests for rule boundaries, rule versions, user/campaign
+  limits, and concurrent duplicate events.
+
+**Exit check:** Replaying the same accepted event and rule version
+results in at most one reward, with an auditable decision.
+
+### Phase 5 --- Signed Callback and Publisher Mocks
+
+- Implement versioned callback payloads, canonical HMAC-SHA256 signing,
+  signature timestamp validation, and idempotency keys.
+- Build local mock publisher endpoints that validate signatures and
+  simulate success, permanent errors, throttling, timeouts, delays, and
+  recovery.
+- Record delivery attempts in the configured store; implement retry
+  classification, exponential backoff with jitter, `Retry-After`,
+  dead-letter inspection, and replay.
+- Test that retries preserve the reward ID and idempotency key and that
+  mock publishers suppress duplicate effects.
+
+**Exit check:** End-to-end callback tests cover successful delivery,
+invalid/expired signatures, retryable failures, and dead-letter replay.
+
+### Phase 6 --- Complete P1 Showcase and Quality Gates
+
+- Wire the complete flow from engagement submission through reward
+  creation to callback delivery.
+- Add required metrics, structured logs, correlation IDs, and
+  operational health checks.
+- Complete API/event documentation and README quick-start instructions.
+- Run unit, integration, end-to-end, and `go test -race` suites without
+  Docker or external infrastructure.
+- Measure the stated local performance targets and document hardware,
+  workload, results, and limitations, including loss of state on
+  process termination.
+
+**Exit check:** A developer can run and verify the complete P1 flow
+using only Go tooling; the P1 acceptance criteria pass.
+
+### Phase 7 --- Optional P2 Mock Integrations
+
+- Add statistics/reporting APIs, OpenTelemetry traces, and expanded
+  operational metrics.
+- Demonstrate OAuth2 client credentials against a simulated
+  authorization server and mTLS against a local test server.
+- Keep all mock integrations runnable without infrastructure
+  containers; add automated tests for token expiry and certificate
+  validation/rotation.
+
+**Exit check:** P2 features work against local mocks and their
+integration tests pass without real partner credentials.
+
+### Phase 8 --- Optional Infrastructure Adapters
+
+- Only after the local showcase is complete, add persistent storage,
+  Kafka or another external transport, and deployment artifacts if
+  desired.
+- Verify adapter behavior with adapter-specific integration tests and
+  document operational requirements and differences from the
+  in-memory profile.
+
+**Exit check:** The optional adapter passes its integration tests while
+the default no-container profile and its tests continue to work.
 
 ------------------------------------------------------------------------
 

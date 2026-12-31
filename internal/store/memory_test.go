@@ -1,0 +1,237 @@
+package store
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pauluswi/rewardflow/internal/domain"
+)
+
+func TestAcceptEngagementIsIdempotent(t *testing.T) {
+	s := newSeededStore(t)
+	event := testEngagement()
+
+	first, created, err := s.AcceptEngagement(event)
+	if err != nil {
+		t.Fatalf("AcceptEngagement() error = %v", err)
+	}
+	if !created {
+		t.Fatal("first AcceptEngagement() created = false, want true")
+	}
+
+	second, created, err := s.AcceptEngagement(event)
+	if err != nil {
+		t.Fatalf("duplicate AcceptEngagement() error = %v", err)
+	}
+	if created {
+		t.Fatal("duplicate AcceptEngagement() created = true, want false")
+	}
+	if second != first {
+		t.Fatalf("duplicate returned %#v, want original %#v", second, first)
+	}
+
+	event.DurationSeconds++
+	if _, _, err := s.AcceptEngagement(event); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("conflicting duplicate error = %v, want %v", err, ErrIdempotencyConflict)
+	}
+}
+
+func TestAcceptEngagementRejectsPublisherCampaignMismatch(t *testing.T) {
+	s := newSeededStore(t)
+	if err := s.AddPublisher(domain.Publisher{
+		ID: "publisher-2", Name: "Publisher Two", Status: domain.PublisherActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	event := testEngagement()
+	event.PublisherID = "publisher-2"
+	if _, _, err := s.AcceptEngagement(event); !errors.Is(err, ErrPublisherCampaignMismatch) {
+		t.Fatalf("AcceptEngagement() error = %v, want %v", err, ErrPublisherCampaignMismatch)
+	}
+}
+
+func TestAddRewardRuleRejectsDuplicateVersionAndEventType(t *testing.T) {
+	s := newSeededStore(t)
+	rule := domain.RewardRule{
+		ID: "rule-1", CampaignID: "campaign-1", Version: "v1",
+		EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 300,
+		RewardAmount: 50, RewardUnit: "points", Enabled: true,
+	}
+	if err := s.AddRewardRule(rule); err != nil {
+		t.Fatalf("AddRewardRule() error = %v", err)
+	}
+
+	duplicate := rule
+	duplicate.ID = "rule-2"
+	duplicate.RewardAmount = 100
+	if err := s.AddRewardRule(duplicate); !errors.Is(err, ErrDuplicateRewardRule) {
+		t.Fatalf("AddRewardRule() error = %v, want %v", err, ErrDuplicateRewardRule)
+	}
+}
+
+func TestCreateRewardIsUniqueAndImmutable(t *testing.T) {
+	s := newSeededStore(t)
+	if _, created, err := s.AcceptEngagement(testEngagement()); err != nil || !created {
+		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
+	}
+	first := testReward()
+
+	created, err := s.CreateReward(first)
+	if err != nil || !created {
+		t.Fatalf("CreateReward() created = %t, error = %v; want true, nil", created, err)
+	}
+
+	duplicate := first
+	duplicate.RewardID = "reward-retry"
+	duplicate.CreatedAt = duplicate.CreatedAt.Add(time.Minute)
+	created, err = s.CreateReward(duplicate)
+	if err != nil || created {
+		t.Fatalf("duplicate CreateReward() created = %t, error = %v; want false, nil", created, err)
+	}
+
+	conflict := duplicate
+	conflict.Amount++
+	if _, err := s.CreateReward(conflict); !errors.Is(err, ErrRewardConflict) {
+		t.Fatalf("conflicting CreateReward() error = %v, want %v", err, ErrRewardConflict)
+	}
+
+	stored, exists := s.Reward(first.PublisherID, first.EventID, first.CampaignID, first.RuleVersion)
+	if !exists {
+		t.Fatal("Reward() did not find created ledger entry")
+	}
+	if stored != first {
+		t.Fatalf("stored reward = %#v, want original %#v", stored, first)
+	}
+}
+
+func TestCreateRewardRequiresAcceptedSourceEvent(t *testing.T) {
+	s := newSeededStore(t)
+	if _, err := s.CreateReward(testReward()); !errors.Is(err, ErrEventNotFound) {
+		t.Fatalf("CreateReward() error = %v, want %v", err, ErrEventNotFound)
+	}
+}
+
+func TestConcurrentDuplicateEngagementsCreateOneRecord(t *testing.T) {
+	s := newSeededStore(t)
+	const workers = 32
+
+	var created atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, wasCreated, err := s.AcceptEngagement(testEngagement())
+			if err != nil {
+				errs <- err
+				return
+			}
+			if wasCreated {
+				created.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("AcceptEngagement() error = %v", err)
+	}
+	if got := created.Load(); got != 1 {
+		t.Fatalf("created count = %d, want 1", got)
+	}
+}
+
+func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
+	s := newSeededStore(t)
+	if _, created, err := s.AcceptEngagement(testEngagement()); err != nil || !created {
+		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
+	}
+	const workers = 32
+
+	var created atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			wasCreated, err := s.CreateReward(testReward())
+			if err != nil {
+				errs <- err
+				return
+			}
+			if wasCreated {
+				created.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("CreateReward() error = %v", err)
+	}
+	if got := created.Load(); got != 1 {
+		t.Fatalf("created count = %d, want 1", got)
+	}
+}
+
+func TestMemoryStoreStartsEmpty(t *testing.T) {
+	first := newSeededStore(t)
+	if _, _, err := first.AcceptEngagement(testEngagement()); err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewMemoryStore()
+	if _, exists := second.Engagement("publisher-1", "event-1"); exists {
+		t.Fatal("new store unexpectedly contains state from another store")
+	}
+}
+
+func newSeededStore(t *testing.T) *MemoryStore {
+	t.Helper()
+	s := NewMemoryStore()
+	if err := s.AddPublisher(domain.Publisher{
+		ID: "publisher-1", Name: "Publisher One", Status: domain.PublisherActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddCampaign(domain.Campaign{
+		ID: "campaign-1", PublisherID: "publisher-1", Name: "Campaign One",
+		Status: domain.CampaignActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func testEngagement() domain.EngagementEvent {
+	return domain.EngagementEvent{
+		PublisherID:     "publisher-1",
+		EventID:         "event-1",
+		UserID:          "user-1",
+		CampaignID:      "campaign-1",
+		EventType:       "GAME_SESSION_COMPLETED",
+		DurationSeconds: 600,
+		OccurredAt:      time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC),
+	}
+}
+
+func testReward() domain.RewardLedgerEntry {
+	return domain.RewardLedgerEntry{
+		RewardID:    "reward-1",
+		PublisherID: "publisher-1",
+		UserID:      "user-1",
+		CampaignID:  "campaign-1",
+		EventID:     "event-1",
+		RuleVersion: "v1",
+		Amount:      100,
+		Unit:        "points",
+		CreatedAt:   time.Date(2026, 12, 31, 8, 1, 0, 0, time.UTC),
+		Status:      domain.RewardPosted,
+	}
+}
