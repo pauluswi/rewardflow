@@ -1,25 +1,34 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pauluswi/rewardflow/internal/domain"
+	"github.com/pauluswi/rewardflow/internal/observability"
 	"github.com/pauluswi/rewardflow/internal/store"
 )
 
-const maxEngagementBodyBytes = 1 << 20
+const (
+	maxEngagementBodyBytes = 1 << 20
+	correlationIDHeader    = "X-Correlation-ID"
+)
 
 var correlationSequence atomic.Uint64
+
+type correlationContextKey struct{}
 
 type Config struct {
 	PublisherID             string
@@ -27,11 +36,17 @@ type Config struct {
 	MaxEventAge             time.Duration
 	MaxFutureSkew           time.Duration
 	MaxEventDurationSeconds int64
+	Logger                  *slog.Logger
+	Metrics                 *observability.Metrics
+	QueueDepth              func() int
+	CallbackQueueDepth      func() int
+	Version                 string
 }
 
 type handler struct {
-	store  store.Store
-	config Config
+	store   store.Store
+	config  Config
+	metrics *observability.Metrics
 }
 
 type engagementRequest struct {
@@ -58,12 +73,21 @@ type errorResponse struct {
 }
 
 func NewHandler(state store.Store, config Config) http.Handler {
-	h := &handler{store: state, config: config}
+	metrics := config.Metrics
+	if metrics == nil {
+		metrics = observability.NewMetrics()
+	}
+	if config.Version == "" {
+		config.Version = "dev"
+	}
+	h := &handler{store: state, config: config, metrics: metrics}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/readyz", h.ready)
 	mux.HandleFunc("/api/v1/engagements", h.acceptEngagement)
-	return mux
+	mux.HandleFunc("/version", h.version)
+	mux.HandleFunc("/metrics", h.metricsHandler)
+	return h.instrument(mux)
 }
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
@@ -90,8 +114,110 @@ func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ready\n"))
 }
 
+func (h *handler) version(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, struct {
+		Service   string `json:"service"`
+		Version   string `json:"version"`
+		GoVersion string `json:"go_version"`
+	}{Service: "rewardflow", Version: h.config.Version, GoVersion: runtime.Version()})
+}
+
+func (h *handler) metricsHandler(w http.ResponseWriter, r *http.Request) {
+	eventDepth, callbackDepth := 0, 0
+	if h.config.QueueDepth != nil {
+		eventDepth = h.config.QueueDepth()
+	}
+	if h.config.CallbackQueueDepth != nil {
+		callbackDepth = h.config.CallbackQueueDepth()
+	}
+	h.metrics.SetQueueDepth(eventDepth, callbackDepth)
+	h.metrics.ServeHTTP(w, r)
+}
+
+func (h *handler) instrument(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		correlationID := r.Header.Get(correlationIDHeader)
+		if !validCorrelationID(correlationID) {
+			correlationID = nextCorrelationID()
+		}
+		w.Header().Set(correlationIDHeader, correlationID)
+		ctx := context.WithValue(r.Context(), correlationContextKey{}, correlationID)
+		recorder := &statusRecorder{ResponseWriter: w}
+		startedAt := time.Now()
+		next.ServeHTTP(recorder, r.WithContext(ctx))
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		route := metricRoute(r.URL.Path)
+		duration := time.Since(startedAt)
+		h.metrics.ObserveHTTP(r.Method, route, status, duration)
+		if h.config.Logger != nil {
+			h.config.Logger.Info("HTTP request completed",
+				"method", r.Method,
+				"route", route,
+				"status_code", status,
+				"duration_seconds", duration.Seconds(),
+				"correlation_id", correlationID,
+			)
+		}
+	})
+}
+
+func validCorrelationID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
+			char >= '0' && char <= '9' || char == '-' || char == '_' ||
+			char == '.' || char == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+func metricRoute(path string) string {
+	switch path {
+	case "/healthz", "/readyz", "/version", "/metrics", "/api/v1/engagements":
+		return path
+	default:
+		return "unmatched"
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(status int) {
+	if w.status != 0 {
+		return
+	}
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusRecorder) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *statusRecorder) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (h *handler) acceptEngagement(w http.ResponseWriter, r *http.Request) {
-	correlationID := nextCorrelationID()
+	correlationID, _ := r.Context().Value(correlationContextKey{}).(string)
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		h.writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Use POST for engagement submission.", correlationID)

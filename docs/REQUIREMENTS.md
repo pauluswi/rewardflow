@@ -768,27 +768,27 @@ instructions. - Performance results. - Architecture decision records.
 The P1 showcase is considered complete when all of the following are
 true:
 
--   [ ] A publisher can submit a valid engagement event.
--   [ ] Invalid or unauthorized requests are rejected.
--   [ ] Duplicate engagement requests do not create duplicate rewards.
--   [ ] Reward calculation is configurable and testable.
--   [ ] Accepted events are recorded in the in-memory store before
+-   [x] A publisher can submit a valid engagement event.
+-   [x] Invalid or unauthorized requests are rejected.
+-   [x] Duplicate engagement requests do not create duplicate rewards.
+-   [x] Reward calculation is configurable and testable.
+-   [x] Accepted events are recorded in the in-memory store before
     acknowledgment.
--   [ ] The in-process event transport distributes events asynchronously.
--   [ ] Consumer redelivery does not duplicate reward business effects.
--   [ ] Reward ledger records are auditable.
--   [ ] Callback requests contain valid HMAC signatures.
--   [ ] Publisher simulator validates signatures.
--   [ ] Callback retry behavior is configurable.
--   [ ] Failed deliveries can be inspected and replayed.
--   [ ] Publisher downtime does not erase accepted reward state while
+-   [x] The in-process event transport distributes events asynchronously.
+-   [x] Consumer redelivery does not duplicate reward business effects.
+-   [x] Reward ledger records are auditable.
+-   [x] Callback requests contain valid HMAC signatures.
+-   [x] Publisher simulator validates signatures.
+-   [x] Callback retry behavior is configurable.
+-   [x] Failed deliveries can be inspected and replayed.
+-   [x] Publisher downtime does not erase accepted reward state while
     the process and in-memory store remain running.
--   [ ] Services expose health and metrics endpoints.
--   [ ] Unit and integration tests pass.
--   [ ] Race detection has been executed.
--   [ ] The local environment starts and completes the flow without
+-   [x] Services expose health and metrics endpoints.
+-   [x] Unit and integration tests pass.
+-   [x] Race detection has been executed.
+-   [x] The local environment starts and completes the flow without
     Docker or external infrastructure.
--   [ ] README explains how to run and test the complete flow.
+-   [x] README explains how to run and test the complete flow.
 
 P2 is complete when OAuth2, mTLS, reporting, tracing, Kubernetes,
 Terraform, and performance evidence are also implemented and documented.

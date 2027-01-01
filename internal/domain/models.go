@@ -20,6 +20,8 @@ type Publisher struct {
 	Name              string
 	Status            PublisherStatus
 	AllowedEventTypes []string
+	CallbackURL       string
+	CallbackSecret    string
 }
 
 func (p Publisher) Validate() error {
@@ -33,6 +35,9 @@ func (p Publisher) Validate() error {
 		if strings.TrimSpace(eventType) == "" {
 			return ErrInvalidRecord
 		}
+	}
+	if (strings.TrimSpace(p.CallbackURL) == "") != (strings.TrimSpace(p.CallbackSecret) == "") {
+		return ErrInvalidRecord
 	}
 	return nil
 }
@@ -211,17 +216,60 @@ type CallbackDeliveryStatus string
 
 const (
 	CallbackPending   CallbackDeliveryStatus = "pending"
+	CallbackSending   CallbackDeliveryStatus = "sending"
 	CallbackSucceeded CallbackDeliveryStatus = "succeeded"
 	CallbackDead      CallbackDeliveryStatus = "dead"
 )
 
 type CallbackDelivery struct {
-	ID            string
-	RewardID      string
-	PublisherID   string
-	Status        CallbackDeliveryStatus
-	AttemptCount  int
-	NextAttemptAt time.Time
+	ID                string
+	RewardID          string
+	PublisherID       string
+	CallbackURL       string
+	IdempotencyKey    string
+	CorrelationID     string
+	Reward            RewardLedgerEntry
+	EventTimestamp    time.Time
+	Status            CallbackDeliveryStatus
+	AttemptCount      int
+	CycleAttemptCount int
+	NextAttemptAt     time.Time
+	LeaseUntil        time.Time
+}
+
+func (d CallbackDelivery) Validate() error {
+	if strings.TrimSpace(d.ID) == "" ||
+		strings.TrimSpace(d.RewardID) == "" ||
+		strings.TrimSpace(d.PublisherID) == "" ||
+		strings.TrimSpace(d.CallbackURL) == "" ||
+		strings.TrimSpace(d.CorrelationID) == "" ||
+		d.IdempotencyKey != d.RewardID ||
+		d.EventTimestamp.IsZero() ||
+		d.Reward.RewardID != d.RewardID ||
+		d.Reward.PublisherID != d.PublisherID ||
+		d.AttemptCount < 0 ||
+		d.CycleAttemptCount < 0 ||
+		d.CycleAttemptCount > d.AttemptCount ||
+		d.Reward.Validate() != nil {
+		return ErrInvalidRecord
+	}
+	switch d.Status {
+	case CallbackPending:
+		if d.NextAttemptAt.IsZero() || !d.LeaseUntil.IsZero() {
+			return ErrInvalidRecord
+		}
+	case CallbackSending:
+		if d.LeaseUntil.IsZero() {
+			return ErrInvalidRecord
+		}
+	case CallbackSucceeded, CallbackDead:
+		if !d.NextAttemptAt.IsZero() || !d.LeaseUntil.IsZero() {
+			return ErrInvalidRecord
+		}
+	default:
+		return ErrInvalidRecord
+	}
+	return nil
 }
 
 type CallbackAttempt struct {
@@ -230,4 +278,15 @@ type CallbackAttempt struct {
 	StatusCode    int
 	Error         string
 	AttemptedAt   time.Time
+}
+
+func (a CallbackAttempt) Validate() error {
+	if strings.TrimSpace(a.DeliveryID) == "" ||
+		a.AttemptNumber <= 0 ||
+		a.StatusCode < 0 ||
+		a.StatusCode > 599 ||
+		a.AttemptedAt.IsZero() {
+		return ErrInvalidRecord
+	}
+	return nil
 }

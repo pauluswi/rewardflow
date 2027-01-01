@@ -45,6 +45,8 @@ type MemoryStore struct {
 	rewards     map[rewardKey]domain.RewardLedgerEntry
 	rewardIDs   map[string]rewardKey
 	decisions   map[decisionKey]domain.RewardDecision
+	callbacks   map[string]domain.CallbackDelivery
+	callbackLog map[string][]domain.CallbackAttempt
 	outbox      map[string]domain.OutboxEvent
 }
 
@@ -60,6 +62,8 @@ func NewMemoryStore() *MemoryStore {
 		rewards:     make(map[rewardKey]domain.RewardLedgerEntry),
 		rewardIDs:   make(map[string]rewardKey),
 		decisions:   make(map[decisionKey]domain.RewardDecision),
+		callbacks:   make(map[string]domain.CallbackDelivery),
+		callbackLog: make(map[string][]domain.CallbackAttempt),
 		outbox:      make(map[string]domain.OutboxEvent),
 	}
 }
@@ -67,6 +71,8 @@ func NewMemoryStore() *MemoryStore {
 func (s *MemoryStore) AddPublisher(publisher domain.Publisher) error {
 	publisher.ID = strings.TrimSpace(publisher.ID)
 	publisher.Name = strings.TrimSpace(publisher.Name)
+	publisher.CallbackURL = strings.TrimSpace(publisher.CallbackURL)
+	publisher.CallbackSecret = strings.TrimSpace(publisher.CallbackSecret)
 	publisher.AllowedEventTypes = normalizeEventTypes(publisher.AllowedEventTypes)
 	if err := publisher.Validate(); err != nil {
 		return err
@@ -79,6 +85,13 @@ func (s *MemoryStore) AddPublisher(publisher domain.Publisher) error {
 	}
 	s.publishers[publisher.ID] = publisher
 	return nil
+}
+
+func (s *MemoryStore) Publisher(publisherID string) (domain.Publisher, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	publisher, exists := s.publishers[strings.TrimSpace(publisherID)]
+	return publisher, exists
 }
 
 func (s *MemoryStore) AddCampaign(campaign domain.Campaign) error {
@@ -394,6 +407,191 @@ func (s *MemoryStore) Decision(publisherID, eventID, campaignID string) (domain.
 		campaignID:  strings.TrimSpace(campaignID),
 	}]
 	return decision, exists
+}
+
+func (s *MemoryStore) EnqueueCallback(
+	reward domain.RewardLedgerEntry,
+	eventTimestamp time.Time,
+	correlationID string,
+) (domain.CallbackDelivery, bool, error) {
+	if err := reward.Validate(); err != nil {
+		return domain.CallbackDelivery{}, false, err
+	}
+	if eventTimestamp.IsZero() || strings.TrimSpace(correlationID) == "" {
+		return domain.CallbackDelivery{}, false, domain.ErrInvalidRecord
+	}
+	key := rewardKey{publisherID: reward.PublisherID, eventID: reward.EventID, campaignID: reward.CampaignID}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	storedReward, exists := s.rewards[key]
+	if !exists || storedReward != reward {
+		return domain.CallbackDelivery{}, false, ErrRewardSourceMismatch
+	}
+	event, exists := s.engagements[eventKey{publisherID: reward.PublisherID, eventID: reward.EventID}]
+	if !exists {
+		return domain.CallbackDelivery{}, false, ErrEventNotFound
+	}
+	if event.CampaignID != reward.CampaignID || !event.OccurredAt.Equal(eventTimestamp) {
+		return domain.CallbackDelivery{}, false, ErrRewardSourceMismatch
+	}
+	publisher, exists := s.publishers[reward.PublisherID]
+	if !exists {
+		return domain.CallbackDelivery{}, false, ErrPublisherNotFound
+	}
+	if publisher.CallbackURL == "" || publisher.CallbackSecret == "" {
+		return domain.CallbackDelivery{}, false, ErrCallbackConfiguration
+	}
+	if existing, exists := s.callbacks[reward.RewardID]; exists {
+		return existing, false, nil
+	}
+	delivery := domain.CallbackDelivery{
+		ID:             reward.RewardID,
+		RewardID:       reward.RewardID,
+		PublisherID:    reward.PublisherID,
+		CallbackURL:    publisher.CallbackURL,
+		IdempotencyKey: reward.RewardID,
+		CorrelationID:  correlationID,
+		Reward:         reward,
+		EventTimestamp: eventTimestamp,
+		Status:         domain.CallbackPending,
+		NextAttemptAt:  time.Now().UTC(),
+	}
+	if err := delivery.Validate(); err != nil {
+		return domain.CallbackDelivery{}, false, err
+	}
+	s.callbacks[delivery.ID] = delivery
+	return delivery, true, nil
+}
+
+func (s *MemoryStore) ClaimCallbackDeliveries(now time.Time, leaseDuration time.Duration, limit int) ([]domain.CallbackDelivery, error) {
+	if now.IsZero() || leaseDuration <= 0 || limit <= 0 {
+		return nil, domain.ErrInvalidRecord
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	candidates := make([]domain.CallbackDelivery, 0)
+	for _, delivery := range s.callbacks {
+		due := delivery.Status == domain.CallbackPending && !delivery.NextAttemptAt.After(now)
+		leaseExpired := delivery.Status == domain.CallbackSending && !delivery.LeaseUntil.After(now)
+		if !due && !leaseExpired {
+			continue
+		}
+		candidates = append(candidates, delivery)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].NextAttemptAt.Equal(candidates[j].NextAttemptAt) {
+			return candidates[i].ID < candidates[j].ID
+		}
+		return candidates[i].NextAttemptAt.Before(candidates[j].NextAttemptAt)
+	})
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	deliveries := make([]domain.CallbackDelivery, 0, len(candidates))
+	for _, delivery := range candidates {
+		delivery.Status = domain.CallbackSending
+		delivery.LeaseUntil = now.Add(leaseDuration)
+		s.callbacks[delivery.ID] = delivery
+		deliveries = append(deliveries, delivery)
+	}
+	return deliveries, nil
+}
+
+func (s *MemoryStore) RecordCallbackAttempt(
+	deliveryID string,
+	attempt domain.CallbackAttempt,
+	nextStatus domain.CallbackDeliveryStatus,
+	nextAttemptAt time.Time,
+) error {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if attempt.AttemptedAt.IsZero() ||
+		attempt.Error != strings.TrimSpace(attempt.Error) {
+		return domain.ErrInvalidRecord
+	}
+	if err := attempt.Validate(); err != nil {
+		return err
+	}
+	if nextStatus != domain.CallbackPending &&
+		nextStatus != domain.CallbackSucceeded &&
+		nextStatus != domain.CallbackDead {
+		return domain.ErrInvalidRecord
+	}
+	if (nextStatus == domain.CallbackPending) != !nextAttemptAt.IsZero() {
+		return domain.ErrInvalidRecord
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delivery, exists := s.callbacks[deliveryID]
+	if !exists {
+		return ErrCallbackDeliveryNotFound
+	}
+	if delivery.Status != domain.CallbackSending {
+		return ErrCallbackDeliveryState
+	}
+	if attempt.DeliveryID != deliveryID || attempt.AttemptNumber != delivery.AttemptCount+1 {
+		return domain.ErrInvalidRecord
+	}
+	delivery.AttemptCount++
+	delivery.CycleAttemptCount++
+	delivery.Status = nextStatus
+	delivery.NextAttemptAt = nextAttemptAt
+	delivery.LeaseUntil = time.Time{}
+	if err := delivery.Validate(); err != nil {
+		return err
+	}
+	s.callbacks[deliveryID] = delivery
+	s.callbackLog[deliveryID] = append(s.callbackLog[deliveryID], attempt)
+	return nil
+}
+
+func (s *MemoryStore) ReplayCallbackDelivery(deliveryID string, now time.Time) error {
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" || now.IsZero() {
+		return domain.ErrInvalidRecord
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delivery, exists := s.callbacks[deliveryID]
+	if !exists {
+		return ErrCallbackDeliveryNotFound
+	}
+	if delivery.Status != domain.CallbackDead {
+		return ErrCallbackDeliveryNotDead
+	}
+	delivery.Status = domain.CallbackPending
+	delivery.CycleAttemptCount = 0
+	delivery.NextAttemptAt = now
+	delivery.LeaseUntil = time.Time{}
+	s.callbacks[deliveryID] = delivery
+	return nil
+}
+
+func (s *MemoryStore) CallbackDelivery(deliveryID string) (domain.CallbackDelivery, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	delivery, exists := s.callbacks[strings.TrimSpace(deliveryID)]
+	return delivery, exists
+}
+
+func (s *MemoryStore) CallbackAttempts(deliveryID string) []domain.CallbackAttempt {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]domain.CallbackAttempt(nil), s.callbackLog[strings.TrimSpace(deliveryID)]...)
+}
+
+func (s *MemoryStore) PendingCallbackCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, delivery := range s.callbacks {
+		if delivery.Status == domain.CallbackPending || delivery.Status == domain.CallbackSending {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *MemoryStore) PendingOutbox(limit int) []domain.OutboxEvent {

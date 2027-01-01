@@ -31,6 +31,7 @@ esac
 
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/rewardflow-demo.XXXXXX")"
 binary="$build_dir/rewardflow"
+server_log="$build_dir/server.log"
 server_pid=""
 
 cleanup() {
@@ -38,7 +39,7 @@ cleanup() {
     kill -TERM "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
   fi
-  rm -f "$binary"
+  rm -f "$binary" "$server_log"
   rmdir "$build_dir" 2>/dev/null || true
 }
 
@@ -52,10 +53,17 @@ go build -o "$binary" ./cmd/rewardflow
 printf 'Starting server at %s\n' "$base_url"
 publisher_id="${REWARDFLOW_DEMO_PUBLISHER_ID:-PUB-DEMO-001}"
 publisher_token="${REWARDFLOW_DEMO_PUBLISHER_TOKEN:-local-demo-token}"
-REWARDFLOW_HTTP_ADDR="$address" \
-REWARDFLOW_DEMO_PUBLISHER_ID="$publisher_id" \
-REWARDFLOW_DEMO_PUBLISHER_TOKEN="$publisher_token" \
-  "$binary" &
+if [ "$check_only" = true ]; then
+  REWARDFLOW_HTTP_ADDR="$address" \
+  REWARDFLOW_DEMO_PUBLISHER_ID="$publisher_id" \
+  REWARDFLOW_DEMO_PUBLISHER_TOKEN="$publisher_token" \
+    "$binary" >"$server_log" 2>&1 &
+else
+  REWARDFLOW_HTTP_ADDR="$address" \
+  REWARDFLOW_DEMO_PUBLISHER_ID="$publisher_id" \
+  REWARDFLOW_DEMO_PUBLISHER_TOKEN="$publisher_token" \
+    "$binary" &
+fi
 server_pid=$!
 
 ready=""
@@ -64,6 +72,9 @@ while [ "$attempt" -lt 50 ]; do
   if ! kill -0 "$server_pid" 2>/dev/null; then
     wait "$server_pid" || true
     printf 'RewardFlow server exited before becoming ready.\n' >&2
+    if [ "$check_only" = true ]; then
+      cat "$server_log" >&2
+    fi
     exit 1
   fi
   ready="$(curl -fsS --max-time 1 "$base_url/readyz" 2>/dev/null || true)"
@@ -80,6 +91,19 @@ if [ "$ready" != "ready" ]; then
 fi
 
 health="$(curl -fsS "$base_url/healthz")"
+version="$(curl -fsS "$base_url/version")"
+metrics="$(curl -fsS "$base_url/metrics")"
+case "$version" in
+  *'"service":"rewardflow"'*) ;;
+  *)
+    printf 'Version endpoint returned an unexpected response: %s\n' "$version" >&2
+    exit 1
+    ;;
+esac
+if ! printf '%s\n' "$metrics" | grep -q '^rewardflow_http_requests_total'; then
+  printf 'Metrics endpoint did not expose HTTP request measurements.\n' >&2
+  exit 1
+fi
 occurred_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 engagement_response="$(
   curl -fsS --max-time 5 "$base_url/api/v1/engagements" \
@@ -98,9 +122,30 @@ esac
 printf '\nRewardFlow is running.\n'
 printf 'Readiness: %s\n' "$ready"
 printf 'Liveness:  %s\n' "$health"
+printf 'Version:   %s\n' "$version"
+printf 'Metrics:   HTTP and pipeline metrics available\n'
 printf 'Engagement API: %s\n' "$engagement_response"
-printf 'The 10-minute sample qualifies for 100 points; reward and payout processing runs asynchronously.\n'
+printf 'The 10-minute sample qualifies for 100 points; callback processing runs asynchronously.\n'
 if [ "$check_only" = true ]; then
+  kill -TERM "$server_pid"
+  if wait "$server_pid"; then
+    server_status=0
+  else
+    server_status=$?
+  fi
+  server_pid=""
+  if [ "$server_status" -ne 0 ]; then
+    cat "$server_log" >&2
+    printf 'RewardFlow server exited with status %s.\n' "$server_status" >&2
+    exit 1
+  fi
+  if ! grep -q '"delivery_status":"succeeded"' "$server_log"; then
+    cat "$server_log" >&2
+    printf 'Demo callback did not complete successfully.\n' >&2
+    exit 1
+  fi
+  cat "$server_log"
+  printf 'Signed callback accepted by the local publisher simulator.\n'
   printf 'Demo check passed.\n'
   exit 0
 fi

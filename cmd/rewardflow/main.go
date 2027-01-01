@@ -5,19 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/pauluswi/rewardflow/internal/callback"
 	"github.com/pauluswi/rewardflow/internal/config"
 	"github.com/pauluswi/rewardflow/internal/domain"
 	"github.com/pauluswi/rewardflow/internal/eventing"
 	"github.com/pauluswi/rewardflow/internal/httpapi"
+	"github.com/pauluswi/rewardflow/internal/observability"
 	"github.com/pauluswi/rewardflow/internal/rewards"
 	"github.com/pauluswi/rewardflow/internal/store"
 )
+
+var buildVersion = "dev"
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -32,15 +37,49 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	callbackListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listen for mock publisher callbacks: %w", err)
+	}
+	defer callbackListener.Close()
+	localCallbackBase := "http://" + callbackListener.Addr().String()
+	callbackURL := cfg.DemoCallbackURL
+	if callbackURL == "" {
+		callbackURL = localCallbackBase + "/mock/publisher-one/callback"
+	}
+	secondPublisherID := cfg.DemoPublisherID + "-SIM-002"
+	secondCallbackSecret, err := callback.GenerateSecret()
+	if err != nil {
+		return fmt.Errorf("generate second mock callback secret: %w", err)
+	}
 
 	state := store.NewMemoryStore()
+	callbackSecret := cfg.DemoCallbackSecret
+	if callbackSecret == "" {
+		callbackSecret, err = callback.GenerateSecret()
+		if err != nil {
+			return fmt.Errorf("generate demo callback secret: %w", err)
+		}
+	}
 	if err := state.AddPublisher(domain.Publisher{
 		ID:                cfg.DemoPublisherID,
 		Name:              "Local Demo Publisher",
 		Status:            domain.PublisherActive,
 		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
+		CallbackURL:       callbackURL,
+		CallbackSecret:    callbackSecret,
 	}); err != nil {
 		return fmt.Errorf("seed demo publisher: %w", err)
+	}
+	if err := state.AddPublisher(domain.Publisher{
+		ID:                secondPublisherID,
+		Name:              "Local Mock Publisher Two",
+		Status:            domain.PublisherActive,
+		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
+		CallbackURL:       localCallbackBase + "/mock/publisher-two/callback",
+		CallbackSecret:    secondCallbackSecret,
+	}); err != nil {
+		return fmt.Errorf("seed second mock publisher: %w", err)
 	}
 	if err := state.AddCampaign(domain.Campaign{
 		ID:                "CAM-DEMO-001",
@@ -52,18 +91,65 @@ func run(logger *slog.Logger) error {
 	}); err != nil {
 		return fmt.Errorf("seed demo campaign: %w", err)
 	}
-	for _, rule := range []domain.RewardRule{
-		{ID: "RULE-DEMO-001", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 300, RewardAmount: 50, RewardUnit: "points", Enabled: true},
-		{ID: "RULE-DEMO-002", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 600, RewardAmount: 100, RewardUnit: "points", Enabled: true},
-		{ID: "RULE-DEMO-003", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 1800, RewardAmount: 350, RewardUnit: "points", Enabled: true},
+	if err := state.AddCampaign(domain.Campaign{
+		ID: "CAM-MOCK-002", PublisherID: secondPublisherID, Name: "Mock Publisher Two Campaign",
+		Status: domain.CampaignActive, MaxRewardsPerUser: 3, MaxRewardsTotal: 100,
+	}); err != nil {
+		return fmt.Errorf("seed second mock campaign: %w", err)
+	}
+	for _, campaign := range []struct {
+		id     string
+		prefix string
+	}{
+		{id: "CAM-DEMO-001", prefix: "RULE-DEMO"},
+		{id: "CAM-MOCK-002", prefix: "RULE-MOCK-002"},
 	} {
-		if err := state.AddRewardRule(rule); err != nil {
-			return fmt.Errorf("seed demo reward rule %s: %w", rule.ID, err)
+		for i, tier := range []struct {
+			minimum int64
+			amount  int64
+		}{{300, 50}, {600, 100}, {1800, 350}} {
+			rule := domain.RewardRule{
+				ID: fmt.Sprintf("%s-%03d", campaign.prefix, i+1), CampaignID: campaign.id,
+				Version: "v1", EventType: "GAME_SESSION_COMPLETED",
+				MinimumDurationSeconds: tier.minimum, RewardAmount: tier.amount,
+				RewardUnit: "points", Enabled: true,
+			}
+			if err := state.AddRewardRule(rule); err != nil {
+				return fmt.Errorf("seed demo reward rule %s: %w", rule.ID, err)
+			}
 		}
 	}
 	rewardEngine, err := rewards.NewEngine(state)
 	if err != nil {
 		return fmt.Errorf("create reward engine: %w", err)
+	}
+	appMetrics := observability.NewMetrics()
+	mockPublisherOne, err := callback.NewSimulator(callbackSecret, cfg.CallbackMaxTimestampSkew)
+	if err != nil {
+		return fmt.Errorf("create first mock publisher: %w", err)
+	}
+	mockPublisherTwo, err := callback.NewSimulator(secondCallbackSecret, cfg.CallbackMaxTimestampSkew)
+	if err != nil {
+		return fmt.Errorf("create second mock publisher: %w", err)
+	}
+	callbackDispatcher, err := callback.NewDispatcher(state, logger, callback.Config{
+		ConnectTimeout: cfg.CallbackConnectTimeout,
+		PollInterval:   25 * time.Millisecond,
+		RequestTimeout: cfg.CallbackRequestTimeout,
+		InitialBackoff: cfg.CallbackInitialBackoff,
+		MaxBackoff:     cfg.CallbackMaxBackoff,
+		MaxAttempts:    cfg.CallbackMaxAttempts,
+		BatchSize:      cfg.CallbackConcurrency,
+		Concurrency:    cfg.CallbackConcurrency,
+		Metrics:        appMetrics,
+	})
+	if err != nil {
+		return fmt.Errorf("create callback dispatcher: %w", err)
+	}
+	mockCallbackServer := &http.Server{
+		Handler:           mockPublisherHandler(mockPublisherOne.Handler(), mockPublisherTwo.Handler()),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
 	const workerCount = 4
 	bus, err := eventing.NewMemoryBus(32, workerCount)
@@ -75,9 +161,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create outbox publisher: %w", err)
 	}
 	workers, err := eventing.NewWorkerPool(bus, eventing.ProcessorFunc(func(ctx context.Context, event domain.OutboxEvent) error {
+		startedAt := time.Now()
 		if err := rewardEngine.Process(ctx, event); err != nil {
+			appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
 			return err
 		}
+		if event.EventType == domain.EventPayoutCreated {
+			delivery, created, err := state.EnqueueCallback(event.Reward, event.Engagement.OccurredAt, event.CorrelationID)
+			if err != nil {
+				appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
+				return err
+			}
+			if created {
+				logger.Info("callback delivery queued",
+					"delivery_id", delivery.ID,
+					"reward_id", delivery.RewardID,
+					"correlation_id", delivery.CorrelationID,
+				)
+			}
+		}
+		appMetrics.ObserveEventProcessing(time.Since(startedAt), false)
 		logger.Info("event consumed",
 			"event_type", event.EventType,
 			"event_id", event.Engagement.EventID,
@@ -104,6 +207,11 @@ func run(logger *slog.Logger) error {
 			MaxEventAge:             cfg.MaxEventAge,
 			MaxFutureSkew:           cfg.MaxFutureSkew,
 			MaxEventDurationSeconds: cfg.MaxEventDurationSeconds,
+			Logger:                  logger,
+			Metrics:                 appMetrics,
+			QueueDepth:              bus.QueueDepth,
+			CallbackQueueDepth:      state.PendingCallbackCount,
+			Version:                 buildVersion,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -114,7 +222,8 @@ func run(logger *slog.Logger) error {
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	defer cancelApp()
 
-	componentErrors := make(chan error, 2)
+	backgroundCount := 4
+	componentErrors := make(chan error, backgroundCount)
 	go func() {
 		err := outboxPublisher.Run(appCtx)
 		if err != nil {
@@ -133,6 +242,24 @@ func run(logger *slog.Logger) error {
 			componentErrors <- errors.New("event workers stopped unexpectedly")
 		} else {
 			componentErrors <- nil
+		}
+	}()
+	go func() {
+		err := callbackDispatcher.Run(appCtx)
+		if err != nil {
+			componentErrors <- fmt.Errorf("callback dispatcher: %w", err)
+		} else if appCtx.Err() == nil {
+			componentErrors <- errors.New("callback dispatcher stopped unexpectedly")
+		} else {
+			componentErrors <- nil
+		}
+	}()
+	go func() {
+		err := mockCallbackServer.Serve(callbackListener)
+		if errors.Is(err, http.ErrServerClosed) {
+			componentErrors <- nil
+		} else {
+			componentErrors <- fmt.Errorf("mock publisher server: %w", err)
 		}
 	}()
 	serverErrors := make(chan error, 1)
@@ -170,11 +297,16 @@ func run(logger *slog.Logger) error {
 		}
 		cancelDrain()
 	}
+	callbackShutdownCtx, cancelCallbackShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	if err := mockCallbackServer.Shutdown(callbackShutdownCtx); err != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("shutdown mock publisher server: %w", err))
+	}
+	cancelCallbackShutdown()
 	cancelApp()
 
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancelWait()
-	for backgroundExited < 2 {
+	for backgroundExited < backgroundCount {
 		select {
 		case err := <-componentErrors:
 			backgroundExited++
@@ -183,7 +315,7 @@ func run(logger *slog.Logger) error {
 			}
 		case <-waitCtx.Done():
 			runErr = errors.Join(runErr, fmt.Errorf("wait for background workers: %w", waitCtx.Err()))
-			backgroundExited = 2
+			backgroundExited = backgroundCount
 		}
 	}
 	if runErr != nil {
@@ -193,10 +325,17 @@ func run(logger *slog.Logger) error {
 	return nil
 }
 
+func mockPublisherHandler(first, second http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/mock/publisher-one/callback", first)
+	mux.Handle("/mock/publisher-two/callback", second)
+	return mux
+}
+
 func waitForPipelineDrain(ctx context.Context, state *store.MemoryStore, bus *eventing.MemoryBus) error {
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
-	for len(state.PendingOutbox(1)) != 0 || bus.Outstanding() != 0 {
+	for len(state.PendingOutbox(1)) != 0 || bus.Outstanding() != 0 || state.PendingCallbackCount() != 0 {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

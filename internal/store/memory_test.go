@@ -155,6 +155,55 @@ func TestCommitRewardDecisionRequiresAcceptedSourceEvent(t *testing.T) {
 	}
 }
 
+func TestCallbackDeliveryClaimAttemptAndReplay(t *testing.T) {
+	s := newSeededStore(t)
+	event, decision, reward := seedRewardDecision(t, s)
+	if _, _, err := s.CommitRewardDecision(event, decision, &reward, "corr-test"); err != nil {
+		t.Fatal(err)
+	}
+	delivery, created, err := s.EnqueueCallback(reward, event.OccurredAt, "corr-test")
+	if err != nil || !created {
+		t.Fatalf("EnqueueCallback() created = %t, error = %v", created, err)
+	}
+	duplicate, created, err := s.EnqueueCallback(reward, event.OccurredAt, "corr-retry")
+	if err != nil || created || duplicate.ID != delivery.ID {
+		t.Fatalf("duplicate EnqueueCallback() = %#v, created = %t, error = %v", duplicate, created, err)
+	}
+
+	now := time.Now().UTC().Add(time.Second)
+	claimed, err := s.ClaimCallbackDeliveries(now, time.Second, 1)
+	if err != nil || len(claimed) != 1 || claimed[0].Status != domain.CallbackSending {
+		t.Fatalf("ClaimCallbackDeliveries() = %#v, error = %v; want one sending delivery", claimed, err)
+	}
+	claimedAgain, err := s.ClaimCallbackDeliveries(now, time.Second, 1)
+	if err != nil || len(claimedAgain) != 0 {
+		t.Fatalf("duplicate claim = %#v, error = %v; want no leased delivery", claimedAgain, err)
+	}
+	reclaimed, err := s.ClaimCallbackDeliveries(now.Add(2*time.Second), time.Second, 1)
+	if err != nil || len(reclaimed) != 1 {
+		t.Fatalf("expired lease claim = %#v, error = %v; want one delivery", reclaimed, err)
+	}
+	attempt := domain.CallbackAttempt{
+		DeliveryID: delivery.ID, AttemptNumber: 1, StatusCode: 400,
+		Error: "permanent response", AttemptedAt: now.Add(2 * time.Second),
+	}
+	if err := s.RecordCallbackAttempt(delivery.ID, attempt, domain.CallbackDead, time.Time{}); err != nil {
+		t.Fatalf("RecordCallbackAttempt() error = %v", err)
+	}
+	if err := s.ReplayCallbackDelivery(delivery.ID, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("ReplayCallbackDelivery() error = %v", err)
+	}
+	replayed, exists := s.CallbackDelivery(delivery.ID)
+	if !exists ||
+		replayed.Status != domain.CallbackPending ||
+		replayed.AttemptCount != 1 ||
+		replayed.CycleAttemptCount != 0 ||
+		len(s.CallbackAttempts(delivery.ID)) != 1 ||
+		s.PendingCallbackCount() != 1 {
+		t.Fatalf("replayed delivery = %#v; want pending with preserved history", replayed)
+	}
+}
+
 func TestConcurrentDuplicateEngagementsCreateOneRecord(t *testing.T) {
 	s := newSeededStore(t)
 	const workers = 32
@@ -236,6 +285,8 @@ func newSeededStore(t *testing.T) *MemoryStore {
 	if err := s.AddPublisher(domain.Publisher{
 		ID: "publisher-1", Name: "Publisher One", Status: domain.PublisherActive,
 		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
+		CallbackURL:       "http://127.0.0.1:8080/mock/publisher/callback",
+		CallbackSecret:    "test-callback-secret",
 	}); err != nil {
 		t.Fatal(err)
 	}

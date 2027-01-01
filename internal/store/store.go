@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"time"
 
 	"github.com/pauluswi/rewardflow/internal/domain"
 )
@@ -26,10 +27,15 @@ var (
 	ErrRewardRuleNotFound        = errors.New("reward rule version not found")
 	ErrRewardRuleChanged         = errors.New("reward rule changed before decision was committed")
 	ErrRewardAlreadyExists       = errors.New("reward already exists for event and campaign")
+	ErrCallbackConfiguration     = errors.New("publisher callback is not configured")
+	ErrCallbackDeliveryNotFound  = errors.New("callback delivery not found")
+	ErrCallbackDeliveryNotDead   = errors.New("callback delivery is not dead-lettered")
+	ErrCallbackDeliveryState     = errors.New("callback delivery is not in sending state")
 )
 
 type Store interface {
 	AddPublisher(domain.Publisher) error
+	Publisher(string) (domain.Publisher, bool)
 	AddCampaign(domain.Campaign) error
 	AddRewardRule(domain.RewardRule) error
 	ActivateRewardRuleVersion(string, string, string) error
@@ -37,6 +43,12 @@ type Store interface {
 	RewardRulesFor(string, string) []domain.RewardRule
 	Decision(string, string, string) (domain.RewardDecision, bool)
 	CommitRewardDecision(domain.EngagementEvent, domain.RewardDecision, *domain.RewardLedgerEntry, string) (domain.RewardDecision, bool, error)
+	EnqueueCallback(domain.RewardLedgerEntry, time.Time, string) (domain.CallbackDelivery, bool, error)
+	ClaimCallbackDeliveries(time.Time, time.Duration, int) ([]domain.CallbackDelivery, error)
+	RecordCallbackAttempt(string, domain.CallbackAttempt, domain.CallbackDeliveryStatus, time.Time) error
+	ReplayCallbackDelivery(string, time.Time) error
+	CallbackAttempts(string) []domain.CallbackAttempt
+	PendingCallbackCount() int
 	PendingOutbox(int) []domain.OutboxEvent
 	MarkOutboxPublished(string) error
 }
