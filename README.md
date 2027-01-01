@@ -5,7 +5,7 @@
 
 RewardFlow is a Go portfolio project exploring reliable reward processing for publisher engagement events. The long-term showcase is designed around idempotent event handling, configurable reward rules, an auditable ledger, and signed publisher callbacks.
 
-The project is at an early foundation stage. Today, it starts a local HTTP server with health and readiness endpoints and an in-memory domain store. Engagement ingestion, asynchronous reward processing, and callback delivery are planned, not implemented yet.
+The project is at an early foundation stage. Today, it starts a local HTTP server with health/readiness endpoints and an authenticated engagement ingestion endpoint backed by an in-memory store. Reward calculation, asynchronous event processing, and callback delivery are planned, not implemented yet.
 
 ## Architecture Diagram
 
@@ -17,20 +17,23 @@ flowchart TD
     Client["Local HTTP client"]
     subgraph App["RewardFlow Go application"]
         Server["HTTP server and lifecycle"]
-        API["Health and readiness handlers"]
+        API["Engagement and health handlers"]
+        Auth["Mock publisher authentication"]
         Domain["Domain records and validation"]
         Store["In-memory store"]
         Config["Environment configuration"]
     end
 
-    Client -->|"GET health and readiness"| Server
+    Client -->|"HTTP requests"| Server
     Server -->|"routes requests"| API
+    API -->|"authenticates publisher"| Auth
+    API -->|"accepts engagement"| Store
     API -->|"checks readiness"| Store
     Store -->|"holds domain records"| Domain
     Config -->|"configures address and shutdown"| Server
 ```
 
-Planned capabilities include authenticated engagement ingestion, an in-process event transport, reward evaluation and ledger entries, and HMAC-signed callbacks to simulated publishers. These will be added incrementally; they are not represented as working components in the current diagram.
+Planned capabilities include an in-process event transport, reward evaluation and ledger entries, and HMAC-signed callbacks to simulated publishers. These will be added incrementally; they are not represented as working components in the current diagram.
 
 ## Run the Demo
 
@@ -40,7 +43,7 @@ Requirements: Go 1.22 or later and `curl`.
 ./demo.sh
 ```
 
-The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness and liveness. Press Ctrl-C to stop it. To run the checks and exit automatically:
+The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness, liveness, and a sample authenticated engagement submission. Press Ctrl-C to stop it. To run the checks and exit automatically:
 
 ```sh
 ./demo.sh --check
@@ -58,6 +61,42 @@ Available endpoints:
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness |
+| `POST` | `/api/v1/engagements` | Accept an authenticated engagement |
+
+The local demo publisher is `PUB-DEMO-001`, with campaign `CAM-DEMO-001` and event type `GAME_SESSION_COMPLETED`. The default bearer token is `local-demo-token` for local development only. Override it using `REWARDFLOW_DEMO_PUBLISHER_TOKEN`; never use the demo token outside a local demo.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `REWARDFLOW_HTTP_ADDR` | `127.0.0.1:8080` | HTTP listen address |
+| `REWARDFLOW_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown deadline |
+| `REWARDFLOW_DEMO_PUBLISHER_ID` | `PUB-DEMO-001` | Mock publisher identity |
+| `REWARDFLOW_DEMO_PUBLISHER_TOKEN` | `local-demo-token` | Local-only mock bearer token |
+| `REWARDFLOW_MAX_EVENT_AGE` | `168h` | Maximum age of an accepted event |
+| `REWARDFLOW_MAX_FUTURE_SKEW` | `5m` | Maximum allowed future timestamp skew |
+| `REWARDFLOW_MAX_EVENT_DURATION_SECONDS` | `86400` | Maximum activity duration |
+
+Example request:
+
+```sh
+publisher_id="${REWARDFLOW_DEMO_PUBLISHER_ID:-PUB-DEMO-001}"
+token="${REWARDFLOW_DEMO_PUBLISHER_TOKEN:-local-demo-token}"
+occurred_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+curl -sS http://127.0.0.1:8080/api/v1/engagements \
+  -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' \
+  --data-binary @- <<JSON
+{
+  "publisher_id": "$publisher_id",
+  "user_id": "USER-1001",
+  "campaign_id": "CAM-DEMO-001",
+  "event_type": "GAME_SESSION_COMPLETED",
+  "duration_seconds": 600,
+  "event_id": "EVENT-$(date -u '+%Y%m%dT%H%M%SZ')",
+  "occurred_at": "$occurred_at"
+}
+JSON
+```
 
 ## Development
 

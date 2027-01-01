@@ -50,7 +50,12 @@ printf 'Building RewardFlow demo...\n'
 go build -o "$binary" ./cmd/rewardflow
 
 printf 'Starting server at %s\n' "$base_url"
-REWARDFLOW_HTTP_ADDR="$address" "$binary" &
+publisher_id="${REWARDFLOW_DEMO_PUBLISHER_ID:-PUB-DEMO-001}"
+publisher_token="${REWARDFLOW_DEMO_PUBLISHER_TOKEN:-local-demo-token}"
+REWARDFLOW_HTTP_ADDR="$address" \
+REWARDFLOW_DEMO_PUBLISHER_ID="$publisher_id" \
+REWARDFLOW_DEMO_PUBLISHER_TOKEN="$publisher_token" \
+  "$binary" &
 server_pid=$!
 
 ready=""
@@ -75,10 +80,26 @@ if [ "$ready" != "ready" ]; then
 fi
 
 health="$(curl -fsS "$base_url/healthz")"
+occurred_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+engagement_response="$(
+  curl -fsS --max-time 5 "$base_url/api/v1/engagements" \
+    -H "Authorization: Bearer $publisher_token" \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"publisher_id\":\"$publisher_id\",\"user_id\":\"USER-DEMO-001\",\"campaign_id\":\"CAM-DEMO-001\",\"event_type\":\"GAME_SESSION_COMPLETED\",\"duration_seconds\":600,\"event_id\":\"demo-check-event\",\"occurred_at\":\"$occurred_at\"}"
+)"
+case "$engagement_response" in
+  *'"status":"accepted"'*) ;;
+  *)
+    printf 'Engagement API returned an unexpected response: %s\n' "$engagement_response" >&2
+    exit 1
+    ;;
+esac
+
 printf '\nRewardFlow is running.\n'
 printf 'Readiness: %s\n' "$ready"
 printf 'Liveness:  %s\n' "$health"
-printf 'This initial demo verifies service startup only; reward processing is not implemented yet.\n'
+printf 'Engagement API: %s\n' "$engagement_response"
+printf 'Accepted events are held in memory; reward calculation and callbacks are planned next.\n'
 if [ "$check_only" = true ]; then
   printf 'Demo check passed.\n'
   exit 0

@@ -63,6 +63,10 @@ func TestAcceptEngagementRejectsInvalidRequests(t *testing.T) {
 			contentType: "application/json", status: http.StatusUnauthorized, code: "UNAUTHORIZED",
 		},
 		{
+			name: "invalid credentials", body: validEngagementJSON(time.Now().UTC()),
+			contentType: "application/json", token: "wrong-token", status: http.StatusUnauthorized, code: "UNAUTHORIZED",
+		},
+		{
 			name: "publisher mismatch", body: strings.Replace(validEngagementJSON(time.Now().UTC()), "PUB-DEMO-001", "PUB-OTHER", 1),
 			contentType: "application/json", token: "local-demo-token", status: http.StatusForbidden, code: "PUBLISHER_MISMATCH",
 		},
