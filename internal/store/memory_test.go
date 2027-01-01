@@ -43,6 +43,7 @@ func TestAcceptEngagementRejectsPublisherCampaignMismatch(t *testing.T) {
 	s := newSeededStore(t)
 	if err := s.AddPublisher(domain.Publisher{
 		ID: "publisher-2", Name: "Publisher Two", Status: domain.PublisherActive,
+		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +198,7 @@ func newSeededStore(t *testing.T) *MemoryStore {
 	s := NewMemoryStore()
 	if err := s.AddPublisher(domain.Publisher{
 		ID: "publisher-1", Name: "Publisher One", Status: domain.PublisherActive,
+		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
 	}); err != nil {
 		t.Fatal(err)
 	}

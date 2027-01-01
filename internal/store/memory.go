@@ -54,6 +54,7 @@ func NewMemoryStore() *MemoryStore {
 func (s *MemoryStore) AddPublisher(publisher domain.Publisher) error {
 	publisher.ID = strings.TrimSpace(publisher.ID)
 	publisher.Name = strings.TrimSpace(publisher.Name)
+	publisher.AllowedEventTypes = normalizeEventTypes(publisher.AllowedEventTypes)
 	if err := publisher.Validate(); err != nil {
 		return err
 	}
@@ -148,12 +149,18 @@ func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent) (domain.Eng
 	if publisher.Status != domain.PublisherActive {
 		return domain.EngagementEvent{}, false, ErrPublisherInactive
 	}
+	if !containsEventType(publisher.AllowedEventTypes, event.EventType) {
+		return domain.EngagementEvent{}, false, ErrUnsupportedEventType
+	}
 	campaign, exists := s.campaigns[event.CampaignID]
 	if !exists {
 		return domain.EngagementEvent{}, false, ErrCampaignNotFound
 	}
 	if campaign.PublisherID != event.PublisherID {
 		return domain.EngagementEvent{}, false, ErrPublisherCampaignMismatch
+	}
+	if campaign.Status != domain.CampaignActive {
+		return domain.EngagementEvent{}, false, ErrCampaignInactive
 	}
 	s.engagements[key] = event
 	return event, true, nil
@@ -231,4 +238,21 @@ func sameEngagement(left, right domain.EngagementEvent) bool {
 		left.EventType == right.EventType &&
 		left.DurationSeconds == right.DurationSeconds &&
 		left.OccurredAt.Equal(right.OccurredAt)
+}
+
+func normalizeEventTypes(eventTypes []string) []string {
+	normalized := make([]string, 0, len(eventTypes))
+	for _, eventType := range eventTypes {
+		normalized = append(normalized, strings.TrimSpace(eventType))
+	}
+	return normalized
+}
+
+func containsEventType(eventTypes []string, value string) bool {
+	for _, eventType := range eventTypes {
+		if eventType == value {
+			return true
+		}
+	}
+	return false
 }

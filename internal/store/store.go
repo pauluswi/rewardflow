@@ -17,6 +17,8 @@ var (
 	ErrPublisherInactive         = errors.New("publisher is inactive")
 	ErrCampaignNotFound          = errors.New("campaign not found")
 	ErrPublisherCampaignMismatch = errors.New("campaign does not belong to publisher")
+	ErrCampaignInactive          = errors.New("campaign is inactive")
+	ErrUnsupportedEventType      = errors.New("event type is not allowed for publisher")
 	ErrEventNotFound             = errors.New("engagement event not found")
 	ErrRewardSourceMismatch      = errors.New("reward does not match its source event")
 )

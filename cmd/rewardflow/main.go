@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pauluswi/rewardflow/internal/config"
+	"github.com/pauluswi/rewardflow/internal/domain"
 	"github.com/pauluswi/rewardflow/internal/httpapi"
 	"github.com/pauluswi/rewardflow/internal/store"
 )
@@ -31,9 +32,31 @@ func run(logger *slog.Logger) error {
 	}
 
 	state := store.NewMemoryStore()
+	if err := state.AddPublisher(domain.Publisher{
+		ID:                cfg.DemoPublisherID,
+		Name:              "Local Demo Publisher",
+		Status:            domain.PublisherActive,
+		AllowedEventTypes: []string{"GAME_SESSION_COMPLETED"},
+	}); err != nil {
+		return fmt.Errorf("seed demo publisher: %w", err)
+	}
+	if err := state.AddCampaign(domain.Campaign{
+		ID:          "CAM-DEMO-001",
+		PublisherID: cfg.DemoPublisherID,
+		Name:        "Local Demo Campaign",
+		Status:      domain.CampaignActive,
+	}); err != nil {
+		return fmt.Errorf("seed demo campaign: %w", err)
+	}
 	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewHandler(state),
+		Addr: cfg.HTTPAddr,
+		Handler: httpapi.NewHandler(state, httpapi.Config{
+			PublisherID:             cfg.DemoPublisherID,
+			PublisherToken:          cfg.DemoPublisherToken,
+			MaxEventAge:             cfg.MaxEventAge,
+			MaxFutureSkew:           cfg.MaxFutureSkew,
+			MaxEventDurationSeconds: cfg.MaxEventDurationSeconds,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

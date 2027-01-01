@@ -9,7 +9,7 @@ import (
 )
 
 func TestHealthEndpoints(t *testing.T) {
-	handler := NewHandler(store.NewMemoryStore())
+	handler := NewHandler(store.NewMemoryStore(), testHandlerConfig())
 
 	for _, path := range []string{"/healthz", "/readyz"} {
 		t.Run(path, func(t *testing.T) {
@@ -24,7 +24,7 @@ func TestHealthEndpoints(t *testing.T) {
 }
 
 func TestHealthEndpointsRejectNonGet(t *testing.T) {
-	handler := NewHandler(store.NewMemoryStore())
+	handler := NewHandler(store.NewMemoryStore(), testHandlerConfig())
 	request := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 	response := httptest.NewRecorder()
 
@@ -38,7 +38,7 @@ func TestHealthEndpointsRejectNonGet(t *testing.T) {
 }
 
 func TestReadinessRequiresStore(t *testing.T) {
-	handler := NewHandler(nil)
+	handler := NewHandler(nil, testHandlerConfig())
 	request := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	response := httptest.NewRecorder()
 

@@ -16,16 +16,23 @@ const (
 )
 
 type Publisher struct {
-	ID     string
-	Name   string
-	Status PublisherStatus
+	ID                string
+	Name              string
+	Status            PublisherStatus
+	AllowedEventTypes []string
 }
 
 func (p Publisher) Validate() error {
 	if strings.TrimSpace(p.ID) == "" ||
 		strings.TrimSpace(p.Name) == "" ||
-		(p.Status != PublisherActive && p.Status != PublisherSuspended) {
+		(p.Status != PublisherActive && p.Status != PublisherSuspended) ||
+		len(p.AllowedEventTypes) == 0 {
 		return ErrInvalidRecord
+	}
+	for _, eventType := range p.AllowedEventTypes {
+		if strings.TrimSpace(eventType) == "" {
+			return ErrInvalidRecord
+		}
 	}
 	return nil
 }
