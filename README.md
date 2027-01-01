@@ -3,6 +3,8 @@
 [![Go version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/doc/install)
 ![Go modules](https://img.shields.io/badge/dependencies-Go%20modules-00ADD8?logo=go&logoColor=white)
 ![Tracing](https://img.shields.io/badge/tracing-OpenTelemetry-7B3FE4?logo=opentelemetry&logoColor=white)
+![Phase 7](https://img.shields.io/badge/Phase%207-complete-brightgreen)
+![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)
 ![No Docker required](https://img.shields.io/badge/demo-no%20Docker%20required-brightgreen)
 ![Storage](https://img.shields.io/badge/storage-in--memory-blue)
 ![Transport](https://img.shields.io/badge/transport-in--process-blueviolet)
@@ -140,6 +142,25 @@ Reporting endpoints use the same bearer token and restrict results to the config
 
 The request, response, authentication, and error contracts are documented in the [OpenAPI specification](docs/openapi.yaml).
 
+To exercise the mTLS campaign manually and then request a daily report:
+
+```sh
+publisher_id="${REWARDFLOW_DEMO_PUBLISHER_ID:-PUB-DEMO-001}"
+token="${REWARDFLOW_DEMO_PUBLISHER_TOKEN:-local-demo-token}"
+today="$(date -u '+%Y-%m-%d')"
+occurred_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+curl -sS http://127.0.0.1:8080/api/v1/engagements \
+  -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' \
+  --data-binary "{\"publisher_id\":\"$publisher_id\",\"user_id\":\"USER-MTLS-1001\",\"campaign_id\":\"CAM-DEMO-MTLS-001\",\"event_type\":\"GAME_SESSION_COMPLETED\",\"duration_seconds\":600,\"event_id\":\"EVENT-MTLS-$(date -u '+%Y%m%dT%H%M%SZ')\",\"occurred_at\":\"$occurred_at\"}"
+
+curl -sS "http://127.0.0.1:8080/api/v1/publishers/$publisher_id/reports/daily?start_date=$today&end_date=$today" \
+  -H "Authorization: Bearer $token"
+```
+
+The `CAM-DEMO-001` campaign exercises OAuth2; `CAM-DEMO-MTLS-001` exercises mTLS. `./demo.sh --check` submits both and verifies the reporting endpoints and signed callback flow.
+
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `REWARDFLOW_HTTP_ADDR` | `127.0.0.1:8080` | HTTP listen address |
@@ -212,9 +233,11 @@ A 10-second loopback run on macOS 27.2.1 / Apple Silicon with 32 client workers 
 
 ## Development Roadmap
 
-The P1 showcase (phases 1–6) and optional Phase 7 integrations are implemented. Future work:
-
-1. **Phase 8:** Optional database, Kafka, and deployment adapters.
+| Phase | Status |
+| --- | --- |
+| Phases 1–6: P1 showcase | Complete |
+| Phase 7: reporting, tracing, OAuth2, and mTLS local mocks | Complete |
+| Phase 8: persistent storage, external transport, and deployment adapters | Planned |
 
 See [the requirements and phase exit checks](docs/REQUIREMENTS.md) for the full specification. A more detailed view of the current application and component relationships is in [the architecture diagram](.github/modernize/assessment/engines/facts/architecture-diagram.md).
 
