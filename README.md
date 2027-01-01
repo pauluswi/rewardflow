@@ -1,13 +1,10 @@
 # RewardFlow
 
 [![Go version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/doc/install)
-![Go modules](https://img.shields.io/badge/dependencies-Go%20modules-00ADD8?logo=go&logoColor=white)
 ![Tracing](https://img.shields.io/badge/tracing-OpenTelemetry-7B3FE4?logo=opentelemetry&logoColor=white)
-![Phase 7](https://img.shields.io/badge/Phase%207-complete-brightgreen)
 ![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)
 ![No Docker required](https://img.shields.io/badge/demo-no%20Docker%20required-brightgreen)
 ![Storage](https://img.shields.io/badge/storage-in--memory-blue)
-![Transport](https://img.shields.io/badge/transport-in--process-blueviolet)
 
 RewardFlow is a runnable Go showcase for reliable reward processing from publisher engagement events. It demonstrates authenticated ingestion, configurable reward tiers, an auditable ledger, asynchronous processing, signed callbacks, publisher reports, OpenTelemetry traces, and OAuth2/mTLS payout adapters against local mocks. Business state stays in memory; no database, broker, Docker, or external partner credentials are needed. OpenTelemetry is the only direct third-party dependency family.
 
@@ -230,16 +227,6 @@ gofmt -w ./cmd ./internal
 ## Performance Snapshot
 
 A 10-second loopback run on macOS 27.2.1 / Apple Silicon with 32 client workers measured **8,596 requests/second**, **7.622 ms P95**, and **10.006 ms P99** for valid engagement submissions. This exceeded the documented local targets on that machine; it is not a production capacity claim. See the [performance report](docs/performance.md) for workload details and limitations.
-
-## Development Roadmap
-
-| Phase | Status |
-| --- | --- |
-| Phases 1–6: P1 showcase | Complete |
-| Phase 7: reporting, tracing, OAuth2, and mTLS local mocks | Complete |
-| Phase 8: persistent storage, external transport, and deployment adapters | Planned |
-
-See [the requirements and phase exit checks](docs/REQUIREMENTS.md) for the full specification. A more detailed view of the current application and component relationships is in [the architecture diagram](.github/modernize/assessment/engines/facts/architecture-diagram.md).
 
 ## Data and Reliability Notes
 
