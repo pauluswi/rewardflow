@@ -13,6 +13,7 @@ import (
 func TestAcceptEngagementIsIdempotent(t *testing.T) {
 	s := newSeededStore(t)
 	event := testEngagement()
+	event.Traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 
 	first, created, err := s.AcceptEngagement(event, "corr-test")
 	if err != nil {
@@ -22,7 +23,9 @@ func TestAcceptEngagementIsIdempotent(t *testing.T) {
 		t.Fatal("first AcceptEngagement() created = false, want true")
 	}
 
-	second, created, err := s.AcceptEngagement(event, "corr-test")
+	duplicate := event
+	duplicate.Traceparent = "00-11111111111111111111111111111111-2222222222222222-01"
+	second, created, err := s.AcceptEngagement(duplicate, "corr-test")
 	if err != nil {
 		t.Fatalf("duplicate AcceptEngagement() error = %v", err)
 	}
@@ -276,6 +279,68 @@ func TestMemoryStoreStartsEmpty(t *testing.T) {
 	second := NewMemoryStore()
 	if _, exists := second.Engagement("publisher-1", "event-1"); exists {
 		t.Fatal("new store unexpectedly contains state from another store")
+	}
+}
+
+func TestPublisherReportsFilterAndAggregateStoredRecords(t *testing.T) {
+	s := newSeededStore(t)
+	event, decision, reward := seedRewardDecision(t, s)
+	if _, _, err := s.CommitRewardDecision(event, decision, &reward, "corr-test"); err != nil {
+		t.Fatal(err)
+	}
+	delivery, created, err := s.EnqueueCallback(reward, event.OccurredAt, "corr-test")
+	if err != nil || !created {
+		t.Fatalf("EnqueueCallback() created=%t error=%v", created, err)
+	}
+	query := ReportQuery{
+		Start: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
+		End:   time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		Limit: 10,
+	}
+
+	rewards, totalRewards, err := s.PublisherRewards("publisher-1", query)
+	if err != nil || totalRewards != 1 || len(rewards) != 1 || rewards[0].RewardID != reward.RewardID {
+		t.Fatalf("PublisherRewards() = %#v total=%d error=%v", rewards, totalRewards, err)
+	}
+	deliveries, totalDeliveries, err := s.PublisherDeliveries("publisher-1", query)
+	if err != nil || totalDeliveries != 1 || len(deliveries) != 1 ||
+		deliveries[0].ID != delivery.ID || deliveries[0].Status != domain.CallbackPending {
+		t.Fatalf("PublisherDeliveries() = %#v total=%d error=%v", deliveries, totalDeliveries, err)
+	}
+	stats, err := s.PublisherStatistics("publisher-1", query)
+	if err != nil || stats.EngagementCount != 1 || stats.RewardCount != 1 ||
+		stats.CallbackDeliveryCount != 1 || stats.CallbackDeliveries.Pending != 1 ||
+		len(stats.RewardAmounts) != 1 || stats.RewardAmounts[0] != (RewardAmount{Unit: "points", Amount: 100}) {
+		t.Fatalf("PublisherStatistics() = %#v error=%v", stats, err)
+	}
+	daily, totalDays, err := s.PublisherDailyReports("publisher-1", query)
+	if err != nil || totalDays != 1 || len(daily) != 1 ||
+		daily[0].Date != "2026-12-31" || daily[0].EngagementCount != 1 ||
+		daily[0].RewardCount != 1 || daily[0].CallbackDeliveryCount != 1 {
+		t.Fatalf("PublisherDailyReports() = %#v total=%d error=%v", daily, totalDays, err)
+	}
+
+	now := time.Now().UTC()
+	claimed, err := s.ClaimCallbackDeliveries(now.Add(time.Second), time.Minute, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("ClaimCallbackDeliveries() = %#v error=%v", claimed, err)
+	}
+	attemptedAt := now.Add(2 * time.Second)
+	if err := s.RecordCallbackAttempt(delivery.ID, domain.CallbackAttempt{
+		DeliveryID: delivery.ID, AttemptNumber: 1, StatusCode: 200, AttemptedAt: attemptedAt,
+	}, domain.CallbackSucceeded, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	deliveries, _, err = s.PublisherDeliveries("publisher-1", query)
+	if err != nil || len(deliveries) != 1 || deliveries[0].Status != domain.CallbackSucceeded ||
+		deliveries[0].LastStatusCode != 200 || deliveries[0].LastAttemptAt == nil ||
+		!deliveries[0].LastAttemptAt.Equal(attemptedAt) {
+		t.Fatalf("delivery report after success = %#v error=%v", deliveries, err)
+	}
+	stats, err = s.PublisherStatistics("publisher-1", query)
+	if err != nil || stats.CallbackDeliveries.Succeeded != 1 ||
+		stats.CallbackAttemptCount != 1 || stats.CallbackRetryCount != 0 {
+		t.Fatalf("statistics after callback = %#v error=%v", stats, err)
 	}
 }
 

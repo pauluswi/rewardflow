@@ -1,0 +1,546 @@
+openapi: 3.1.0
+info:
+  title: RewardFlow API
+  version: 1.0.0
+  description: >-
+    Local showcase API for engagement ingestion and publisher reporting.
+    Responses include X-Correlation-ID; callers may supply a valid value to
+    associate requests with worker, partner, and callback traces.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Default local demo server
+paths:
+  /healthz:
+    get:
+      summary: Check whether the process is alive
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /readyz:
+    get:
+      summary: Check whether the in-memory service is ready
+      responses:
+        "200":
+          description: The service is ready.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "503":
+          description: The store is unavailable.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /version:
+    get:
+      summary: Get service and runtime versions
+      responses:
+        "200":
+          description: Service version information.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, version, go_version]
+                properties:
+                  service:
+                    type: string
+                    const: rewardflow
+                  version:
+                    type: string
+                  go_version:
+                    type: string
+  /metrics:
+    get:
+      summary: Get Prometheus-format metrics
+      responses:
+        "200":
+          description: Prometheus text exposition.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/engagements:
+    post:
+      summary: Submit a publisher engagement
+      description: Identical publisher event IDs are accepted idempotently; reusing an ID with different data returns HTTP 409.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EngagementRequest"
+      responses:
+        "202":
+          description: The engagement was accepted.
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngagementAccepted"
+        "400":
+          description: Invalid JSON or request data.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing or invalid publisher credentials.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Publisher identity or campaign scope is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Event ID conflicts with previously accepted data.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Request body exceeds the allowed size.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Content-Type must be application/json.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/publishers/{publisher_id}/statistics:
+    get:
+      summary: Get publisher statistics
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PublisherID"
+        - $ref: "#/components/parameters/StartDate"
+        - $ref: "#/components/parameters/EndDate"
+        - $ref: "#/components/parameters/CorrelationID"
+      responses:
+        "200":
+          description: Aggregated publisher statistics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublisherStatistics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/publishers/{publisher_id}/rewards:
+    get:
+      summary: List publisher rewards
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PublisherID"
+        - $ref: "#/components/parameters/StartDate"
+        - $ref: "#/components/parameters/EndDate"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/CorrelationID"
+      responses:
+        "200":
+          description: Stable-sorted, paginated reward records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewardPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/publishers/{publisher_id}/deliveries:
+    get:
+      summary: List publisher callback deliveries
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PublisherID"
+        - $ref: "#/components/parameters/StartDate"
+        - $ref: "#/components/parameters/EndDate"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/CorrelationID"
+      responses:
+        "200":
+          description: Stable-sorted, paginated callback delivery records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/publishers/{publisher_id}/reports/daily:
+    get:
+      summary: List daily publisher reports
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PublisherID"
+        - $ref: "#/components/parameters/StartDate"
+        - $ref: "#/components/parameters/EndDate"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/CorrelationID"
+      responses:
+        "200":
+          description: Stable-sorted, paginated daily aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DailyReportPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    CorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+    PublisherID:
+      name: publisher_id
+      in: path
+      required: true
+      schema:
+        type: string
+    StartDate:
+      name: start_date
+      in: query
+      required: false
+      description: Inclusive UTC date lower bound.
+      schema:
+        type: string
+        format: date
+    EndDate:
+      name: end_date
+      in: query
+      required: false
+      description: Inclusive UTC date upper bound.
+      schema:
+        type: string
+        format: date
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, default 50 and maximum 100.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+  responses:
+    BadRequest:
+      description: Invalid query parameters.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid publisher credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: The authenticated publisher cannot access this resource.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  headers:
+    CorrelationID:
+      description: Correlation identifier for this request and its asynchronous processing.
+      schema:
+        type: string
+  schemas:
+    Error:
+      type: object
+      required: [code, message, correlation_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        correlation_id:
+          type: string
+    EngagementRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - publisher_id
+        - user_id
+        - campaign_id
+        - event_type
+        - duration_seconds
+        - event_id
+        - occurred_at
+      properties:
+        publisher_id:
+          type: string
+        user_id:
+          type: string
+        campaign_id:
+          type: string
+        event_type:
+          type: string
+        duration_seconds:
+          type: integer
+          minimum: 0
+        event_id:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    EngagementAccepted:
+      type: object
+      required: [publisher_id, event_id, status, correlation_id]
+      properties:
+        publisher_id:
+          type: string
+        event_id:
+          type: string
+        status:
+          type: string
+          const: accepted
+        correlation_id:
+          type: string
+    RewardAmount:
+      type: object
+      required: [unit, amount]
+      properties:
+        unit:
+          type: string
+        amount:
+          type: integer
+          format: int64
+    DeliveryCounts:
+      type: object
+      required: [pending, sending, succeeded, dead]
+      properties:
+        pending:
+          type: integer
+        sending:
+          type: integer
+        succeeded:
+          type: integer
+        dead:
+          type: integer
+    PublisherStatistics:
+      type: object
+      required:
+        - publisher_id
+        - engagement_count
+        - reward_count
+        - reward_amounts
+        - callback_delivery_count
+        - callback_deliveries
+        - callback_attempt_count
+        - callback_retry_count
+      properties:
+        publisher_id:
+          type: string
+        engagement_count:
+          type: integer
+        reward_count:
+          type: integer
+        reward_amounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/RewardAmount"
+        callback_delivery_count:
+          type: integer
+        callback_deliveries:
+          $ref: "#/components/schemas/DeliveryCounts"
+        callback_attempt_count:
+          type: integer
+        callback_retry_count:
+          type: integer
+    Reward:
+      type: object
+      required:
+        - reward_id
+        - publisher_id
+        - user_id
+        - campaign_id
+        - event_id
+        - rule_version
+        - amount
+        - unit
+        - created_at
+        - status
+      properties:
+        reward_id:
+          type: string
+        publisher_id:
+          type: string
+        user_id:
+          type: string
+        campaign_id:
+          type: string
+        event_id:
+          type: string
+        rule_version:
+          type: string
+        amount:
+          type: integer
+          format: int64
+        unit:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          const: posted
+    DeliveryRecord:
+      type: object
+      required:
+        - id
+        - reward_id
+        - publisher_id
+        - correlation_id
+        - event_timestamp
+        - status
+        - attempt_count
+      properties:
+        id:
+          type: string
+        reward_id:
+          type: string
+        publisher_id:
+          type: string
+        correlation_id:
+          type: string
+        event_timestamp:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [pending, sending, succeeded, dead]
+        attempt_count:
+          type: integer
+        last_attempt_at:
+          type: string
+          format: date-time
+        last_status_code:
+          type: integer
+    DailyReport:
+      type: object
+      required:
+        - date
+        - engagement_count
+        - reward_count
+        - reward_amounts
+        - callback_delivery_count
+        - callback_deliveries
+        - callback_attempt_count
+        - callback_retry_count
+      properties:
+        date:
+          type: string
+          format: date
+        engagement_count:
+          type: integer
+        reward_count:
+          type: integer
+        reward_amounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/RewardAmount"
+        callback_delivery_count:
+          type: integer
+        callback_deliveries:
+          $ref: "#/components/schemas/DeliveryCounts"
+        callback_attempt_count:
+          type: integer
+        callback_retry_count:
+          type: integer
+    RewardPage:
+      allOf:
+        - $ref: "#/components/schemas/Page"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Reward"
+    DeliveryPage:
+      allOf:
+        - $ref: "#/components/schemas/Page"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/DeliveryRecord"
+    DailyReportPage:
+      allOf:
+        - $ref: "#/components/schemas/Page"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/DailyReport"
+    Page:
+      type: object
+      required: [publisher_id, total, limit, offset, items]
+      properties:
+        publisher_id:
+          type: string
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        items:
+          type: array

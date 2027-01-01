@@ -18,15 +18,37 @@ import (
 	"github.com/pauluswi/rewardflow/internal/eventing"
 	"github.com/pauluswi/rewardflow/internal/httpapi"
 	"github.com/pauluswi/rewardflow/internal/observability"
+	"github.com/pauluswi/rewardflow/internal/partner"
 	"github.com/pauluswi/rewardflow/internal/rewards"
 	"github.com/pauluswi/rewardflow/internal/store"
+	"github.com/pauluswi/rewardflow/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var buildVersion = "dev"
 
+const (
+	demoOAuthCampaignID  = "CAM-DEMO-001"
+	demoMTLSCampaignID   = "CAM-DEMO-MTLS-001"
+	secondMockCampaignID = "CAM-MOCK-002"
+)
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(logger); err != nil {
+	traceProvider, err := telemetry.InstallStdoutTracing(os.Stdout)
+	if err != nil {
+		logger.Error("initialize tracing", "error", err)
+		os.Exit(1)
+	}
+	runErr := run(logger)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	traceErr := traceProvider.Shutdown(shutdownCtx)
+	cancel()
+	if err := errors.Join(runErr, traceErr); err != nil {
 		logger.Error("application stopped with an error", "error", err)
 		os.Exit(1)
 	}
@@ -82,7 +104,7 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("seed second mock publisher: %w", err)
 	}
 	if err := state.AddCampaign(domain.Campaign{
-		ID:                "CAM-DEMO-001",
+		ID:                demoOAuthCampaignID,
 		PublisherID:       cfg.DemoPublisherID,
 		Name:              "Local Demo Campaign",
 		Status:            domain.CampaignActive,
@@ -92,7 +114,13 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("seed demo campaign: %w", err)
 	}
 	if err := state.AddCampaign(domain.Campaign{
-		ID: "CAM-MOCK-002", PublisherID: secondPublisherID, Name: "Mock Publisher Two Campaign",
+		ID: demoMTLSCampaignID, PublisherID: cfg.DemoPublisherID, Name: "Local mTLS Demo Campaign",
+		Status: domain.CampaignActive, MaxRewardsPerUser: 3, MaxRewardsTotal: 100,
+	}); err != nil {
+		return fmt.Errorf("seed local mTLS campaign: %w", err)
+	}
+	if err := state.AddCampaign(domain.Campaign{
+		ID: secondMockCampaignID, PublisherID: secondPublisherID, Name: "Mock Publisher Two Campaign",
 		Status: domain.CampaignActive, MaxRewardsPerUser: 3, MaxRewardsTotal: 100,
 	}); err != nil {
 		return fmt.Errorf("seed second mock campaign: %w", err)
@@ -101,8 +129,9 @@ func run(logger *slog.Logger) error {
 		id     string
 		prefix string
 	}{
-		{id: "CAM-DEMO-001", prefix: "RULE-DEMO"},
-		{id: "CAM-MOCK-002", prefix: "RULE-MOCK-002"},
+		{id: demoOAuthCampaignID, prefix: "RULE-DEMO"},
+		{id: demoMTLSCampaignID, prefix: "RULE-DEMO-MTLS"},
+		{id: secondMockCampaignID, prefix: "RULE-MOCK-002"},
 	} {
 		for i, tier := range []struct {
 			minimum int64
@@ -124,6 +153,11 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create reward engine: %w", err)
 	}
 	appMetrics := observability.NewMetrics()
+	localPartners, err := partner.NewLocalDemo(appMetrics)
+	if err != nil {
+		return fmt.Errorf("start local partner simulators: %w", err)
+	}
+	defer localPartners.Close()
 	mockPublisherOne, err := callback.NewSimulator(callbackSecret, cfg.CallbackMaxTimestampSkew)
 	if err != nil {
 		return fmt.Errorf("create first mock publisher: %w", err)
@@ -161,14 +195,60 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create outbox publisher: %w", err)
 	}
 	workers, err := eventing.NewWorkerPool(bus, eventing.ProcessorFunc(func(ctx context.Context, event domain.OutboxEvent) error {
+		ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier{
+			"traceparent": event.Engagement.Traceparent,
+		})
+		ctx, span := otel.Tracer("rewardflow/eventing").Start(
+			ctx,
+			"event.process",
+			trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithAttributes(
+				attribute.String("event.type", event.EventType),
+				attribute.String("event.id", event.Engagement.EventID),
+				attribute.String("rewardflow.correlation_id", event.CorrelationID),
+			),
+		)
+		defer span.End()
 		startedAt := time.Now()
 		if err := rewardEngine.Process(ctx, event); err != nil {
+			span.SetStatus(codes.Error, "event processing failed")
 			appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
 			return err
 		}
 		if event.EventType == domain.EventPayoutCreated {
+			var adapter partner.Adapter
+			switch event.Reward.CampaignID {
+			case demoOAuthCampaignID:
+				adapter = localPartners.OAuth2
+			case demoMTLSCampaignID, secondMockCampaignID:
+				adapter = localPartners.MTLS
+			default:
+				span.SetStatus(codes.Error, "no partner payout adapter configured")
+				appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
+				return fmt.Errorf("no partner payout adapter configured for campaign %s", event.Reward.CampaignID)
+			}
+			result, err := adapter.Pay(ctx, partner.Payout{
+				RewardID:      event.Reward.RewardID,
+				PublisherID:   event.Reward.PublisherID,
+				UserID:        event.Reward.UserID,
+				Amount:        event.Reward.Amount,
+				Unit:          event.Reward.Unit,
+				CorrelationID: event.CorrelationID,
+			})
+			if err != nil {
+				span.SetStatus(codes.Error, "partner payout failed")
+				appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
+				return fmt.Errorf("process %s partner payout: %w", adapter.Name(), err)
+			}
+			logger.Info("partner payout accepted",
+				"partner", adapter.Name(),
+				"partner_reference", result.Reference,
+				"reward_id", event.Reward.RewardID,
+				"correlation_id", event.CorrelationID,
+			)
 			delivery, created, err := state.EnqueueCallback(event.Reward, event.Engagement.OccurredAt, event.CorrelationID)
 			if err != nil {
+				span.SetStatus(codes.Error, "callback enqueue failed")
 				appMetrics.ObserveEventProcessing(time.Since(startedAt), true)
 				return err
 			}

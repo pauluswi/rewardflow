@@ -452,6 +452,7 @@ func (s *MemoryStore) EnqueueCallback(
 		CallbackURL:    publisher.CallbackURL,
 		IdempotencyKey: reward.RewardID,
 		CorrelationID:  correlationID,
+		Traceparent:    event.Traceparent,
 		Reward:         reward,
 		EventTimestamp: eventTimestamp,
 		Status:         domain.CallbackPending,

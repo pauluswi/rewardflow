@@ -102,6 +102,7 @@ type EngagementEvent struct {
 	EventType       string
 	DurationSeconds int64
 	OccurredAt      time.Time
+	Traceparent     string
 }
 
 func (e EngagementEvent) Validate() error {
@@ -122,16 +123,16 @@ type RewardStatus string
 const RewardPosted RewardStatus = "posted"
 
 type RewardLedgerEntry struct {
-	RewardID    string
-	PublisherID string
-	UserID      string
-	CampaignID  string
-	EventID     string
-	RuleVersion string
-	Amount      int64
-	Unit        string
-	CreatedAt   time.Time
-	Status      RewardStatus
+	RewardID    string       `json:"reward_id"`
+	PublisherID string       `json:"publisher_id"`
+	UserID      string       `json:"user_id"`
+	CampaignID  string       `json:"campaign_id"`
+	EventID     string       `json:"event_id"`
+	RuleVersion string       `json:"rule_version"`
+	Amount      int64        `json:"amount"`
+	Unit        string       `json:"unit"`
+	CreatedAt   time.Time    `json:"created_at"`
+	Status      RewardStatus `json:"status"`
 }
 
 func (r RewardLedgerEntry) Validate() error {
@@ -228,6 +229,7 @@ type CallbackDelivery struct {
 	CallbackURL       string
 	IdempotencyKey    string
 	CorrelationID     string
+	Traceparent       string
 	Reward            RewardLedgerEntry
 	EventTimestamp    time.Time
 	Status            CallbackDeliveryStatus

@@ -48,10 +48,21 @@ type callbackStats struct {
 	latencies histogram
 }
 
+type partnerKey struct {
+	protocol string
+	status   int
+}
+
+type partnerStats struct {
+	count     uint64
+	latencies histogram
+}
+
 type Metrics struct {
 	mu                      sync.Mutex
 	http                    map[httpKey]*httpStats
 	callbacks               map[string]*callbackStats
+	partners                map[partnerKey]*partnerStats
 	eventProcessing         histogram
 	eventProcessingFailures uint64
 	eventQueueDepth         int
@@ -62,6 +73,7 @@ func NewMetrics() *Metrics {
 	return &Metrics{
 		http:            make(map[httpKey]*httpStats),
 		callbacks:       make(map[string]*callbackStats),
+		partners:        make(map[partnerKey]*partnerStats),
 		eventProcessing: newHistogram(),
 	}
 }
@@ -101,6 +113,19 @@ func (m *Metrics) ObserveCallbackAttempt(outcome string, duration time.Duration)
 	stats.latencies.observe(duration.Seconds())
 }
 
+func (m *Metrics) ObservePartnerRequest(protocol string, status int, duration time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := partnerKey{protocol: protocol, status: status}
+	stats := m.partners[key]
+	if stats == nil {
+		stats = &partnerStats{latencies: newHistogram()}
+		m.partners[key] = stats
+	}
+	stats.count++
+	stats.latencies.observe(duration.Seconds())
+}
+
 func (m *Metrics) ObserveEventProcessing(duration time.Duration, failed bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -130,6 +155,8 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeHeader(&output, "rewardflow_http_request_duration_seconds", "HTTP request duration in seconds.")
 	writeHeader(&output, "rewardflow_callback_attempts_total", "Callback delivery attempts by outcome.")
 	writeHeader(&output, "rewardflow_callback_duration_seconds", "Callback attempt duration in seconds.")
+	writeHeader(&output, "rewardflow_partner_requests_total", "Partner payout requests by protocol and HTTP status.")
+	writeHeader(&output, "rewardflow_partner_request_duration_seconds", "Partner payout request duration in seconds.")
 	writeHeader(&output, "rewardflow_event_processing_duration_seconds", "Event processing duration in seconds.")
 	writeHeader(&output, "rewardflow_event_processing_failures_total", "Event processing failures.")
 	writeHeader(&output, "rewardflow_event_queue_depth", "Current in-process event queue depth.")
@@ -145,6 +172,12 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		labels := "outcome=" + strconv.Quote(outcome)
 		fmt.Fprintf(&output, "rewardflow_callback_attempts_total{%s} %d\n", labels, stats.count)
 		writeHistogram(&output, "rewardflow_callback_duration_seconds", labels, &stats.latencies)
+	}
+	for key, stats := range m.partners {
+		labels := fmt.Sprintf(`protocol=%s,status=%s`,
+			strconv.Quote(key.protocol), strconv.Quote(strconv.Itoa(key.status)))
+		fmt.Fprintf(&output, "rewardflow_partner_requests_total{%s} %d\n", labels, stats.count)
+		writeHistogram(&output, "rewardflow_partner_request_duration_seconds", labels, &stats.latencies)
 	}
 	writeHistogram(&output, "rewardflow_event_processing_duration_seconds", "", &m.eventProcessing)
 	fmt.Fprintf(&output, "rewardflow_event_processing_failures_total %d\n", m.eventProcessingFailures)

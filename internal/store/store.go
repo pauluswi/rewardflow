@@ -49,6 +49,10 @@ type Store interface {
 	ReplayCallbackDelivery(string, time.Time) error
 	CallbackAttempts(string) []domain.CallbackAttempt
 	PendingCallbackCount() int
+	PublisherRewards(string, ReportQuery) ([]domain.RewardLedgerEntry, int, error)
+	PublisherDeliveries(string, ReportQuery) ([]DeliveryRecord, int, error)
+	PublisherStatistics(string, ReportQuery) (PublisherStatistics, error)
+	PublisherDailyReports(string, ReportQuery) ([]DailyReport, int, error)
 	PendingOutbox(int) []domain.OutboxEvent
 	MarkOutboxPublished(string) error
 }

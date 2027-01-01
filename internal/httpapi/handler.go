@@ -19,6 +19,11 @@ import (
 	"github.com/pauluswi/rewardflow/internal/domain"
 	"github.com/pauluswi/rewardflow/internal/observability"
 	"github.com/pauluswi/rewardflow/internal/store"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -85,6 +90,10 @@ func NewHandler(state store.Store, config Config) http.Handler {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/readyz", h.ready)
 	mux.HandleFunc("/api/v1/engagements", h.acceptEngagement)
+	mux.HandleFunc("GET /api/v1/publishers/{publisher_id}/statistics", h.reportStatistics)
+	mux.HandleFunc("GET /api/v1/publishers/{publisher_id}/rewards", h.reportRewards)
+	mux.HandleFunc("GET /api/v1/publishers/{publisher_id}/deliveries", h.reportDeliveries)
+	mux.HandleFunc("GET /api/v1/publishers/{publisher_id}/reports/daily", h.reportDaily)
 	mux.HandleFunc("/version", h.version)
 	mux.HandleFunc("/metrics", h.metricsHandler)
 	return h.instrument(mux)
@@ -146,7 +155,20 @@ func (h *handler) instrument(next http.Handler) http.Handler {
 			correlationID = nextCorrelationID()
 		}
 		w.Header().Set(correlationIDHeader, correlationID)
-		ctx := context.WithValue(r.Context(), correlationContextKey{}, correlationID)
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx = context.WithValue(ctx, correlationContextKey{}, correlationID)
+		route := metricRoute(r.URL.Path)
+		ctx, span := otel.Tracer("rewardflow/httpapi").Start(
+			ctx,
+			r.Method+" "+route,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.request.method", r.Method),
+				attribute.String("http.route", route),
+				attribute.String("rewardflow.correlation_id", correlationID),
+			),
+		)
+		defer span.End()
 		recorder := &statusRecorder{ResponseWriter: w}
 		startedAt := time.Now()
 		next.ServeHTTP(recorder, r.WithContext(ctx))
@@ -154,8 +176,11 @@ func (h *handler) instrument(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		route := metricRoute(r.URL.Path)
 		duration := time.Since(startedAt)
+		span.SetAttributes(attribute.Int("http.response.status_code", status))
+		if status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, http.StatusText(status))
+		}
 		h.metrics.ObserveHTTP(r.Method, route, status, duration)
 		if h.config.Logger != nil {
 			h.config.Logger.Info("HTTP request completed",
@@ -187,9 +212,21 @@ func metricRoute(path string) string {
 	switch path {
 	case "/healthz", "/readyz", "/version", "/metrics", "/api/v1/engagements":
 		return path
-	default:
-		return "unmatched"
 	}
+	const publisherRoutePrefix = "/api/v1/publishers/"
+	if strings.HasPrefix(path, publisherRoutePrefix) {
+		switch {
+		case strings.HasSuffix(path, "/statistics"):
+			return publisherRoutePrefix + "{publisher_id}/statistics"
+		case strings.HasSuffix(path, "/rewards"):
+			return publisherRoutePrefix + "{publisher_id}/rewards"
+		case strings.HasSuffix(path, "/deliveries"):
+			return publisherRoutePrefix + "{publisher_id}/deliveries"
+		case strings.HasSuffix(path, "/reports/daily"):
+			return publisherRoutePrefix + "{publisher_id}/reports/daily"
+		}
+	}
+	return "unmatched"
 }
 
 type statusRecorder struct {
@@ -269,6 +306,9 @@ func (h *handler) acceptEngagement(w http.ResponseWriter, r *http.Request) {
 		DurationSeconds: request.DurationSeconds,
 		OccurredAt:      request.OccurredAt.UTC(),
 	}
+	traceCarrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(r.Context(), traceCarrier)
+	event.Traceparent = traceCarrier.Get("traceparent")
 	if err := event.Validate(); err != nil {
 		h.writeError(w, http.StatusBadRequest, "INVALID_ENGAGEMENT", "Required engagement fields are missing or invalid.", correlationID)
 		return

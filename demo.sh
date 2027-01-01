@@ -118,6 +118,47 @@ case "$engagement_response" in
     exit 1
     ;;
 esac
+mtls_engagement_response="$(
+  curl -fsS --max-time 5 "$base_url/api/v1/engagements" \
+    -H "Authorization: Bearer $publisher_token" \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"publisher_id\":\"$publisher_id\",\"user_id\":\"USER-DEMO-MTLS-001\",\"campaign_id\":\"CAM-DEMO-MTLS-001\",\"event_type\":\"GAME_SESSION_COMPLETED\",\"duration_seconds\":600,\"event_id\":\"demo-check-mtls-event\",\"occurred_at\":\"$occurred_at\"}"
+)"
+case "$mtls_engagement_response" in
+  *'"status":"accepted"'*) ;;
+  *)
+    printf 'mTLS demo engagement returned an unexpected response: %s\n' "$mtls_engagement_response" >&2
+    exit 1
+    ;;
+esac
+
+today="$(date -u '+%Y-%m-%d')"
+report_base="$base_url/api/v1/publishers/$publisher_id"
+statistics_response="$(
+  curl -fsS --max-time 5 "$report_base/statistics?start_date=$today&end_date=$today" \
+    -H "Authorization: Bearer $publisher_token"
+)"
+rewards_response="$(
+  curl -fsS --max-time 5 "$report_base/rewards?start_date=$today&end_date=$today&limit=10&offset=0" \
+    -H "Authorization: Bearer $publisher_token"
+)"
+deliveries_response="$(
+  curl -fsS --max-time 5 "$report_base/deliveries?start_date=$today&end_date=$today&limit=10&offset=0" \
+    -H "Authorization: Bearer $publisher_token"
+)"
+daily_response="$(
+  curl -fsS --max-time 5 "$report_base/reports/daily?start_date=$today&end_date=$today&limit=10&offset=0" \
+    -H "Authorization: Bearer $publisher_token"
+)"
+for report_response in "$statistics_response" "$rewards_response" "$deliveries_response" "$daily_response"; do
+  case "$report_response" in
+    *'"publisher_id"'*) ;;
+    *)
+      printf 'A publisher reporting endpoint returned an unexpected response: %s\n' "$report_response" >&2
+      exit 1
+      ;;
+  esac
+done
 
 printf '\nRewardFlow is running.\n'
 printf 'Readiness: %s\n' "$ready"
@@ -125,7 +166,9 @@ printf 'Liveness:  %s\n' "$health"
 printf 'Version:   %s\n' "$version"
 printf 'Metrics:   HTTP and pipeline metrics available\n'
 printf 'Engagement API: %s\n' "$engagement_response"
-printf 'The 10-minute sample qualifies for 100 points; callback processing runs asynchronously.\n'
+printf 'mTLS engagement: %s\n' "$mtls_engagement_response"
+printf 'Publisher reporting: statistics, rewards, deliveries, and daily reports available\n'
+printf 'Both 10-minute samples qualify for 100 points; OAuth2 and mTLS payouts run asynchronously.\n'
 if [ "$check_only" = true ]; then
   kill -TERM "$server_pid"
   if wait "$server_pid"; then
@@ -139,9 +182,11 @@ if [ "$check_only" = true ]; then
     printf 'RewardFlow server exited with status %s.\n' "$server_status" >&2
     exit 1
   fi
-  if ! grep -q '"delivery_status":"succeeded"' "$server_log"; then
+  if ! grep -q '"delivery_status":"succeeded"' "$server_log" ||
+    ! grep -q '"partner":"oauth2"' "$server_log" ||
+    ! grep -q '"partner":"mtls"' "$server_log"; then
     cat "$server_log" >&2
-    printf 'Demo callback did not complete successfully.\n' >&2
+    printf 'Demo partner payouts or signed callback did not complete successfully.\n' >&2
     exit 1
   fi
   cat "$server_log"

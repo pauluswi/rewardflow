@@ -18,6 +18,11 @@ import (
 
 	"github.com/pauluswi/rewardflow/internal/domain"
 	"github.com/pauluswi/rewardflow/internal/observability"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var (
@@ -256,10 +261,26 @@ func (d *Dispatcher) send(
 		return nil, ErrInvalidCallbackRequest
 	}
 	timestamp := strconv.FormatInt(attemptedAt.Unix(), 10)
-	requestCtx, cancel := context.WithTimeout(ctx, d.config.RequestTimeout)
+	parentCtx := otel.GetTextMapPropagator().Extract(
+		ctx,
+		propagation.MapCarrier{"traceparent": delivery.Traceparent},
+	)
+	requestCtx, cancel := context.WithTimeout(parentCtx, d.config.RequestTimeout)
 	defer cancel()
+	requestCtx, span := otel.Tracer("rewardflow/callback").Start(
+		requestCtx,
+		"callback.send",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("publisher.id", delivery.PublisherID),
+			attribute.String("reward.id", delivery.RewardID),
+			attribute.String("rewardflow.correlation_id", delivery.CorrelationID),
+		),
+	)
+	defer span.End()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, delivery.CallbackURL, bytes.NewReader(body))
 	if err != nil {
+		span.SetStatus(codes.Error, "invalid callback request")
 		return nil, ErrInvalidCallbackRequest
 	}
 	request.Header.Set("Content-Type", "application/json")
@@ -267,9 +288,15 @@ func (d *Dispatcher) send(
 	request.Header.Set(HeaderSignature, Sign(secret, timestamp, body))
 	request.Header.Set(HeaderCorrelationID, delivery.CorrelationID)
 	request.Header.Set(HeaderIdempotencyKey, delivery.IdempotencyKey)
+	otel.GetTextMapPropagator().Inject(requestCtx, propagation.HeaderCarrier(request.Header))
 	response, err := d.client.Do(request)
 	if err != nil {
+		span.SetStatus(codes.Error, "callback request failed")
 		return nil, fmt.Errorf("send callback request: %w", err)
+	}
+	span.SetAttributes(attribute.Int("http.response.status_code", response.StatusCode))
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		span.SetStatus(codes.Error, http.StatusText(response.StatusCode))
 	}
 	return response, nil
 }
