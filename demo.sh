@@ -99,7 +99,7 @@ printf '\nRewardFlow is running.\n'
 printf 'Readiness: %s\n' "$ready"
 printf 'Liveness:  %s\n' "$health"
 printf 'Engagement API: %s\n' "$engagement_response"
-printf 'Accepted events are held in memory; reward calculation and callbacks are planned next.\n'
+printf 'The 10-minute sample qualifies for 100 points; reward and payout processing runs asynchronously.\n'
 if [ "$check_only" = true ]; then
   printf 'Demo check passed.\n'
   exit 0

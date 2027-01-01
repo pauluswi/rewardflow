@@ -3,11 +3,11 @@
 ![Go version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)
 ![No Docker required](https://img.shields.io/badge/demo-no%20Docker%20required-brightgreen)
 
-RewardFlow is a Go portfolio project exploring reliable reward processing for publisher engagement events. The long-term showcase is designed around idempotent event handling, configurable reward rules, an auditable ledger, and signed publisher callbacks.
+RewardFlow is a Go portfolio project exploring reliable reward processing for publisher engagement events. It uses a local-first showcase setup: mock publisher authentication, an in-memory store, and in-process event transport, with no infrastructure containers required.
 
-The project is at an early foundation stage. Today, it starts a local HTTP server with health/readiness endpoints and an authenticated engagement ingestion endpoint. Accepted events are atomically recorded with an in-memory outbox, then delivered through a bounded in-process queue to retrying workers. The current worker logs accepted events; reward calculation, ledger creation, and callback delivery are still planned.
+The application accepts authenticated engagement events, evaluates versioned reward tiers, and atomically records auditable decisions, immutable ledger entries, and payout outbox events. A bounded in-process queue and retrying workers handle event delivery; signed publisher callbacks remain planned.
 
-## Architecture Diagram
+## Architecture
 
 The current implementation is intentionally small and runs as one Go process. It uses no database, message broker, or infrastructure containers.
 
@@ -22,7 +22,7 @@ flowchart TD
         Outbox["Outbox publisher"]
         Bus["Bounded in-process event bus"]
         Workers["Retrying worker pool"]
-        Processor["Current event logger"]
+        Processor["Reward engine and payout consumer"]
         Domain["Domain records and validation"]
         Store["In-memory store"]
         Config["Environment configuration"]
@@ -41,7 +41,7 @@ flowchart TD
     Config -->|"configures address and shutdown"| Server
 ```
 
-Planned capabilities include reward evaluation and ledger entries, and HMAC-signed callbacks to simulated publishers. These will be added incrementally; they are not represented as working components in the current diagram.
+Reward rules are seeded as data, not embedded in reward calculation logic. The demo campaign has 5-minute, 10-minute, and 30-minute session tiers that award 50, 100, and 350 points, with limits of 3 rewards per user and 100 rewards total. HMAC-signed callbacks to simulated publishers are the next planned capability.
 
 Event delivery is not exactly-once. Consumers must use event IDs and idempotent state changes so a duplicate delivery cannot repeat business effects.
 
@@ -53,7 +53,7 @@ Requirements: Go 1.22 or later and `curl`.
 ./demo.sh
 ```
 
-The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness, liveness, and a sample authenticated engagement submission. The worker logs the accepted event; it does not calculate a reward yet. Press Ctrl-C to stop it. To run the checks and exit automatically:
+The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness, liveness, and a sample authenticated engagement submission. The sample lasts 10 minutes and qualifies for 100 points; the worker logs event consumption and payout creation. Press Ctrl-C to stop it. To run the checks and exit automatically:
 
 ```sh
 ./demo.sh --check
@@ -131,7 +131,7 @@ Development is planned in phases:
 1. Go foundation, domain types, and in-memory store.
 2. Engagement API and publisher authentication.
 3. In-process event flow with retries and dead-letter handling.
-4. Configurable reward rules and immutable ledger.
+4. Configurable reward rules, eligibility decisions, reward limits, and immutable ledger.
 5. HMAC callbacks and local publisher simulators.
 6. End-to-end P1 showcase, observability, and quality gates.
 7. Optional reporting, OAuth2, and mTLS mock integrations.

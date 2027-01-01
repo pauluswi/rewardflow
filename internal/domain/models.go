@@ -45,16 +45,20 @@ const (
 )
 
 type Campaign struct {
-	ID          string
-	PublisherID string
-	Name        string
-	Status      CampaignStatus
+	ID                string
+	PublisherID       string
+	Name              string
+	Status            CampaignStatus
+	MaxRewardsPerUser int
+	MaxRewardsTotal   int
 }
 
 func (c Campaign) Validate() error {
 	if strings.TrimSpace(c.ID) == "" ||
 		strings.TrimSpace(c.PublisherID) == "" ||
 		strings.TrimSpace(c.Name) == "" ||
+		c.MaxRewardsPerUser < 0 ||
+		c.MaxRewardsTotal < 0 ||
 		(c.Status != CampaignActive && c.Status != CampaignSuspended) {
 		return ErrInvalidRecord
 	}
@@ -141,6 +145,56 @@ func (r RewardLedgerEntry) Validate() error {
 	return nil
 }
 
+type RewardDecision struct {
+	PublisherID string
+	EventID     string
+	CampaignID  string
+	RuleID      string
+	RuleVersion string
+	Eligible    bool
+	ReasonCode  string
+	Amount      int64
+	Unit        string
+	EvaluatedAt time.Time
+}
+
+func (d RewardDecision) Validate() error {
+	if strings.TrimSpace(d.PublisherID) == "" ||
+		strings.TrimSpace(d.EventID) == "" ||
+		strings.TrimSpace(d.CampaignID) == "" ||
+		strings.TrimSpace(d.ReasonCode) == "" ||
+		d.EvaluatedAt.IsZero() {
+		return ErrInvalidRecord
+	}
+	if d.Eligible &&
+		(strings.TrimSpace(d.RuleID) == "" ||
+			strings.TrimSpace(d.RuleVersion) == "" ||
+			d.ReasonCode != RewardReasonEligible ||
+			d.Amount <= 0 ||
+			strings.TrimSpace(d.Unit) == "") {
+		return ErrInvalidRecord
+	}
+	if !d.Eligible && (d.Amount != 0 || strings.TrimSpace(d.Unit) != "") {
+		return ErrInvalidRecord
+	}
+	return nil
+}
+
+const (
+	RewardReasonEligible         = "ELIGIBLE"
+	RewardReasonNoActiveRule     = "NO_ACTIVE_REWARD_RULE"
+	RewardReasonActivityTooShort = "ACTIVITY_TOO_SHORT"
+	RewardReasonUserLimitReached = "USER_REWARD_LIMIT_REACHED"
+	RewardReasonCampaignLimitHit = "CAMPAIGN_REWARD_LIMIT_REACHED"
+	RewardReasonCampaignInactive = "CAMPAIGN_INACTIVE"
+)
+
+const (
+	EventEngagementAccepted = "engagement.accepted.v1"
+	EventRewardCalculated   = "reward.calculated.v1"
+	EventPayoutCreated      = "payout.created.v1"
+)
+
 type OutboxEvent struct {
 	ID            string
 	EventType     string
@@ -148,6 +202,7 @@ type OutboxEvent struct {
 	CorrelationID string
 	OccurredAt    time.Time
 	Engagement    EngagementEvent
+	Reward        RewardLedgerEntry
 	CreatedAt     time.Time
 	Published     bool
 }

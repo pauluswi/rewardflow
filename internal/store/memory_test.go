@@ -65,7 +65,7 @@ func TestMarkOutboxPublishedRemovesEventFromPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outboxID := outboxEventID(event.PublisherID, event.EventID)
+	outboxID := outboxEventID(event.PublisherID, event.EventID, domain.EventEngagementAccepted)
 	if err := s.MarkOutboxPublished(outboxID); err != nil {
 		t.Fatalf("MarkOutboxPublished() error = %v", err)
 	}
@@ -93,7 +93,7 @@ func TestAcceptEngagementRejectsPublisherCampaignMismatch(t *testing.T) {
 	}
 }
 
-func TestAddRewardRuleRejectsDuplicateVersionAndEventType(t *testing.T) {
+func TestAddRewardRuleSupportsTiersAndRejectsDuplicateTier(t *testing.T) {
 	s := newSeededStore(t)
 	rule := domain.RewardRule{
 		ID: "rule-1", CampaignID: "campaign-1", Version: "v1",
@@ -110,47 +110,48 @@ func TestAddRewardRuleRejectsDuplicateVersionAndEventType(t *testing.T) {
 	if err := s.AddRewardRule(duplicate); !errors.Is(err, ErrDuplicateRewardRule) {
 		t.Fatalf("AddRewardRule() error = %v, want %v", err, ErrDuplicateRewardRule)
 	}
+	tier := rule
+	tier.ID = "rule-3"
+	tier.MinimumDurationSeconds = 600
+	tier.RewardAmount = 100
+	if err := s.AddRewardRule(tier); err != nil {
+		t.Fatalf("AddRewardRule(tier) error = %v", err)
+	}
 }
 
-func TestCreateRewardIsUniqueAndImmutable(t *testing.T) {
+func TestCommitRewardDecisionIsAtomicAndIdempotent(t *testing.T) {
 	s := newSeededStore(t)
-	if _, created, err := s.AcceptEngagement(testEngagement(), "corr-test"); err != nil || !created {
-		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
-	}
-	first := testReward()
-
-	created, err := s.CreateReward(first)
+	event, decision, reward := seedRewardDecision(t, s)
+	first, created, err := s.CommitRewardDecision(event, decision, &reward, "corr-test")
 	if err != nil || !created {
-		t.Fatalf("CreateReward() created = %t, error = %v; want true, nil", created, err)
+		t.Fatalf("CommitRewardDecision() created = %t, error = %v; want true, nil", created, err)
 	}
-
-	duplicate := first
-	duplicate.RewardID = "reward-retry"
-	duplicate.CreatedAt = duplicate.CreatedAt.Add(time.Minute)
-	created, err = s.CreateReward(duplicate)
-	if err != nil || created {
-		t.Fatalf("duplicate CreateReward() created = %t, error = %v; want false, nil", created, err)
+	second, created, err := s.CommitRewardDecision(event, decision, &reward, "corr-retry")
+	if err != nil || created || second != first {
+		t.Fatalf("duplicate CommitRewardDecision() decision = %#v, created = %t, error = %v", second, created, err)
 	}
-
-	conflict := duplicate
-	conflict.Amount++
-	if _, err := s.CreateReward(conflict); !errors.Is(err, ErrRewardConflict) {
-		t.Fatalf("conflicting CreateReward() error = %v, want %v", err, ErrRewardConflict)
-	}
-
-	stored, exists := s.Reward(first.PublisherID, first.EventID, first.CampaignID, first.RuleVersion)
+	stored, exists := s.Reward(reward.PublisherID, reward.EventID, reward.CampaignID, reward.RuleVersion)
 	if !exists {
 		t.Fatal("Reward() did not find created ledger entry")
 	}
-	if stored != first {
-		t.Fatalf("stored reward = %#v, want original %#v", stored, first)
+	if stored != reward {
+		t.Fatalf("stored reward = %#v, want original %#v", stored, reward)
+	}
+	if got := len(s.PendingOutbox(10)); got != 2 {
+		t.Fatalf("pending outbox count = %d, want accepted and payout events", got)
+	}
+	decisionStored, exists := s.Decision(event.PublisherID, event.EventID, event.CampaignID)
+	if !exists || decisionStored != first {
+		t.Fatalf("stored decision = %#v, exists = %t, want %#v", decisionStored, exists, first)
 	}
 }
 
-func TestCreateRewardRequiresAcceptedSourceEvent(t *testing.T) {
+func TestCommitRewardDecisionRequiresAcceptedSourceEvent(t *testing.T) {
 	s := newSeededStore(t)
-	if _, err := s.CreateReward(testReward()); !errors.Is(err, ErrEventNotFound) {
-		t.Fatalf("CreateReward() error = %v, want %v", err, ErrEventNotFound)
+	event, decision, reward := seedRewardDecision(t, s)
+	fresh := NewMemoryStore()
+	if _, _, err := fresh.CommitRewardDecision(event, decision, &reward, "corr-test"); !errors.Is(err, ErrEventNotFound) {
+		t.Fatalf("CommitRewardDecision() error = %v, want %v", err, ErrEventNotFound)
 	}
 }
 
@@ -185,11 +186,9 @@ func TestConcurrentDuplicateEngagementsCreateOneRecord(t *testing.T) {
 	}
 }
 
-func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
+func TestConcurrentDuplicateRewardDecisionsCreateOneLedgerEntry(t *testing.T) {
 	s := newSeededStore(t)
-	if _, created, err := s.AcceptEngagement(testEngagement(), "corr-test"); err != nil || !created {
-		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
-	}
+	event, decision, reward := seedRewardDecision(t, s)
 	const workers = 32
 
 	var created atomic.Int32
@@ -199,7 +198,7 @@ func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			wasCreated, err := s.CreateReward(testReward())
+			_, wasCreated, err := s.CommitRewardDecision(event, decision, &reward, "corr-test")
 			if err != nil {
 				errs <- err
 				return
@@ -212,7 +211,7 @@ func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Errorf("CreateReward() error = %v", err)
+		t.Errorf("CommitRewardDecision() error = %v", err)
 	}
 	if got := created.Load(); got != 1 {
 		t.Fatalf("created count = %d, want 1", got)
@@ -274,4 +273,36 @@ func testReward() domain.RewardLedgerEntry {
 		CreatedAt:   time.Date(2026, 12, 31, 8, 1, 0, 0, time.UTC),
 		Status:      domain.RewardPosted,
 	}
+}
+
+func seedRewardDecision(t *testing.T, s *MemoryStore) (domain.EngagementEvent, domain.RewardDecision, domain.RewardLedgerEntry) {
+	t.Helper()
+	rule := domain.RewardRule{
+		ID: "rule-1", CampaignID: "campaign-1", Version: "v1",
+		EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 300,
+		RewardAmount: 100, RewardUnit: "points", Enabled: true,
+	}
+	if err := s.AddRewardRule(rule); err != nil {
+		t.Fatal(err)
+	}
+	event := testEngagement()
+	if _, created, err := s.AcceptEngagement(event, "corr-test"); err != nil || !created {
+		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
+	}
+	decision := domain.RewardDecision{
+		PublisherID: event.PublisherID,
+		EventID:     event.EventID,
+		CampaignID:  event.CampaignID,
+		RuleID:      rule.ID,
+		RuleVersion: rule.Version,
+		Eligible:    true,
+		ReasonCode:  domain.RewardReasonEligible,
+		Amount:      rule.RewardAmount,
+		Unit:        rule.RewardUnit,
+		EvaluatedAt: time.Date(2026, 12, 31, 8, 1, 0, 0, time.UTC),
+	}
+	reward := testReward()
+	reward.Amount = rule.RewardAmount
+	reward.CreatedAt = decision.EvaluatedAt
+	return event, decision, reward
 }

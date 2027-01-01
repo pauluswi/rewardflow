@@ -15,6 +15,7 @@ import (
 	"github.com/pauluswi/rewardflow/internal/domain"
 	"github.com/pauluswi/rewardflow/internal/eventing"
 	"github.com/pauluswi/rewardflow/internal/httpapi"
+	"github.com/pauluswi/rewardflow/internal/rewards"
 	"github.com/pauluswi/rewardflow/internal/store"
 )
 
@@ -42,12 +43,27 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("seed demo publisher: %w", err)
 	}
 	if err := state.AddCampaign(domain.Campaign{
-		ID:          "CAM-DEMO-001",
-		PublisherID: cfg.DemoPublisherID,
-		Name:        "Local Demo Campaign",
-		Status:      domain.CampaignActive,
+		ID:                "CAM-DEMO-001",
+		PublisherID:       cfg.DemoPublisherID,
+		Name:              "Local Demo Campaign",
+		Status:            domain.CampaignActive,
+		MaxRewardsPerUser: 3,
+		MaxRewardsTotal:   100,
 	}); err != nil {
 		return fmt.Errorf("seed demo campaign: %w", err)
+	}
+	for _, rule := range []domain.RewardRule{
+		{ID: "RULE-DEMO-001", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 300, RewardAmount: 50, RewardUnit: "points", Enabled: true},
+		{ID: "RULE-DEMO-002", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 600, RewardAmount: 100, RewardUnit: "points", Enabled: true},
+		{ID: "RULE-DEMO-003", CampaignID: "CAM-DEMO-001", Version: "v1", EventType: "GAME_SESSION_COMPLETED", MinimumDurationSeconds: 1800, RewardAmount: 350, RewardUnit: "points", Enabled: true},
+	} {
+		if err := state.AddRewardRule(rule); err != nil {
+			return fmt.Errorf("seed demo reward rule %s: %w", rule.ID, err)
+		}
+	}
+	rewardEngine, err := rewards.NewEngine(state)
+	if err != nil {
+		return fmt.Errorf("create reward engine: %w", err)
 	}
 	const workerCount = 4
 	bus, err := eventing.NewMemoryBus(32, workerCount)
@@ -58,10 +74,16 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create outbox publisher: %w", err)
 	}
-	workers, err := eventing.NewWorkerPool(bus, eventing.ProcessorFunc(func(_ context.Context, event domain.OutboxEvent) error {
-		logger.Info("engagement event consumed",
+	workers, err := eventing.NewWorkerPool(bus, eventing.ProcessorFunc(func(ctx context.Context, event domain.OutboxEvent) error {
+		if err := rewardEngine.Process(ctx, event); err != nil {
+			return err
+		}
+		logger.Info("event consumed",
 			"event_type", event.EventType,
 			"event_id", event.Engagement.EventID,
+			"reward_id", event.Reward.RewardID,
+			"reward_amount", event.Reward.Amount,
+			"reward_unit", event.Reward.Unit,
 			"correlation_id", event.CorrelationID,
 		)
 		return nil

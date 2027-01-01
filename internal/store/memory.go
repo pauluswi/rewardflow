@@ -19,13 +19,19 @@ type rewardKey struct {
 	publisherID string
 	eventID     string
 	campaignID  string
-	ruleVersion string
+}
+
+type decisionKey struct {
+	publisherID string
+	eventID     string
+	campaignID  string
 }
 
 type ruleKey struct {
-	campaignID string
-	version    string
-	eventType  string
+	campaignID             string
+	version                string
+	eventType              string
+	minimumDurationSeconds int64
 }
 
 type MemoryStore struct {
@@ -38,6 +44,7 @@ type MemoryStore struct {
 	engagements map[eventKey]domain.EngagementEvent
 	rewards     map[rewardKey]domain.RewardLedgerEntry
 	rewardIDs   map[string]rewardKey
+	decisions   map[decisionKey]domain.RewardDecision
 	outbox      map[string]domain.OutboxEvent
 }
 
@@ -52,6 +59,7 @@ func NewMemoryStore() *MemoryStore {
 		engagements: make(map[eventKey]domain.EngagementEvent),
 		rewards:     make(map[rewardKey]domain.RewardLedgerEntry),
 		rewardIDs:   make(map[string]rewardKey),
+		decisions:   make(map[decisionKey]domain.RewardDecision),
 		outbox:      make(map[string]domain.OutboxEvent),
 	}
 }
@@ -103,9 +111,10 @@ func (s *MemoryStore) AddRewardRule(rule domain.RewardRule) error {
 		return err
 	}
 	key := ruleKey{
-		campaignID: rule.CampaignID,
-		version:    rule.Version,
-		eventType:  rule.EventType,
+		campaignID:             rule.CampaignID,
+		version:                rule.Version,
+		eventType:              rule.EventType,
+		minimumDurationSeconds: rule.MinimumDurationSeconds,
 	}
 
 	s.mu.Lock()
@@ -119,9 +128,62 @@ func (s *MemoryStore) AddRewardRule(rule domain.RewardRule) error {
 	if _, exists := s.ruleKeys[key]; exists {
 		return ErrDuplicateRewardRule
 	}
+	if rule.Enabled && s.hasConflictingActiveRuleVersion(key.campaignID, key.eventType, key.version) {
+		return ErrActiveRuleVersionConflict
+	}
 	s.rewardRules[rule.ID] = rule
 	s.ruleKeys[key] = rule.ID
 	return nil
+}
+
+func (s *MemoryStore) ActivateRewardRuleVersion(campaignID, eventType, version string) error {
+	campaignID = strings.TrimSpace(campaignID)
+	eventType = strings.TrimSpace(eventType)
+	version = strings.TrimSpace(version)
+	if campaignID == "" || eventType == "" || version == "" {
+		return domain.ErrInvalidRecord
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.campaigns[campaignID]; !exists {
+		return ErrCampaignNotFound
+	}
+	found := false
+	for _, rule := range s.rewardRules {
+		if rule.CampaignID == campaignID && rule.EventType == eventType && rule.Version == version {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ErrRewardRuleNotFound
+	}
+	for id, rule := range s.rewardRules {
+		if rule.CampaignID == campaignID && rule.EventType == eventType {
+			rule.Enabled = rule.Version == version
+			s.rewardRules[id] = rule
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) RewardRulesFor(campaignID, eventType string) []domain.RewardRule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rules := make([]domain.RewardRule, 0)
+	for _, rule := range s.rewardRules {
+		if rule.Enabled && rule.CampaignID == campaignID && rule.EventType == eventType {
+			rules = append(rules, rule)
+		}
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		if rules[i].MinimumDurationSeconds == rules[j].MinimumDurationSeconds {
+			return rules[i].ID < rules[j].ID
+		}
+		return rules[i].MinimumDurationSeconds > rules[j].MinimumDurationSeconds
+	})
+	return rules
 }
 
 func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent, correlationID string) (domain.EngagementEvent, bool, error) {
@@ -171,10 +233,10 @@ func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent, correlation
 		return domain.EngagementEvent{}, false, ErrCampaignInactive
 	}
 	s.engagements[key] = event
-	outboxID := outboxEventID(event.PublisherID, event.EventID)
+	outboxID := outboxEventID(event.PublisherID, event.EventID, domain.EventEngagementAccepted)
 	s.outbox[outboxID] = domain.OutboxEvent{
 		ID:            outboxID,
-		EventType:     "engagement.accepted.v1",
+		EventType:     domain.EventEngagementAccepted,
 		AggregateID:   event.EventID,
 		CorrelationID: correlationID,
 		OccurredAt:    event.OccurredAt,
@@ -184,46 +246,122 @@ func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent, correlation
 	return event, true, nil
 }
 
-func (s *MemoryStore) CreateReward(reward domain.RewardLedgerEntry) (bool, error) {
-	reward.RewardID = strings.TrimSpace(reward.RewardID)
-	reward.PublisherID = strings.TrimSpace(reward.PublisherID)
-	reward.UserID = strings.TrimSpace(reward.UserID)
-	reward.CampaignID = strings.TrimSpace(reward.CampaignID)
-	reward.EventID = strings.TrimSpace(reward.EventID)
-	reward.RuleVersion = strings.TrimSpace(reward.RuleVersion)
-	reward.Unit = strings.TrimSpace(reward.Unit)
-	if err := reward.Validate(); err != nil {
-		return false, err
+func (s *MemoryStore) CommitRewardDecision(
+	event domain.EngagementEvent,
+	decision domain.RewardDecision,
+	reward *domain.RewardLedgerEntry,
+	correlationID string,
+) (domain.RewardDecision, bool, error) {
+	event.PublisherID = strings.TrimSpace(event.PublisherID)
+	event.EventID = strings.TrimSpace(event.EventID)
+	event.CampaignID = strings.TrimSpace(event.CampaignID)
+	decision.PublisherID = strings.TrimSpace(decision.PublisherID)
+	decision.EventID = strings.TrimSpace(decision.EventID)
+	decision.CampaignID = strings.TrimSpace(decision.CampaignID)
+	decision.RuleID = strings.TrimSpace(decision.RuleID)
+	decision.RuleVersion = strings.TrimSpace(decision.RuleVersion)
+	decision.ReasonCode = strings.TrimSpace(decision.ReasonCode)
+	decision.Unit = strings.TrimSpace(decision.Unit)
+	if err := decision.Validate(); err != nil {
+		return domain.RewardDecision{}, false, err
 	}
-	key := rewardKey{
-		publisherID: reward.PublisherID,
-		eventID:     reward.EventID,
-		campaignID:  reward.CampaignID,
-		ruleVersion: reward.RuleVersion,
+	if strings.TrimSpace(correlationID) == "" ||
+		decision.PublisherID != event.PublisherID ||
+		decision.EventID != event.EventID ||
+		decision.CampaignID != event.CampaignID {
+		return domain.RewardDecision{}, false, domain.ErrInvalidRecord
 	}
-	sourceEventKey := eventKey{publisherID: key.publisherID, eventID: key.eventID}
+	var rewardEntry domain.RewardLedgerEntry
+	if decision.Eligible {
+		if reward == nil {
+			return domain.RewardDecision{}, false, domain.ErrInvalidRecord
+		}
+		rewardEntry = *reward
+		rewardEntry.RewardID = strings.TrimSpace(rewardEntry.RewardID)
+		rewardEntry.PublisherID = strings.TrimSpace(rewardEntry.PublisherID)
+		rewardEntry.UserID = strings.TrimSpace(rewardEntry.UserID)
+		rewardEntry.CampaignID = strings.TrimSpace(rewardEntry.CampaignID)
+		rewardEntry.EventID = strings.TrimSpace(rewardEntry.EventID)
+		rewardEntry.RuleVersion = strings.TrimSpace(rewardEntry.RuleVersion)
+		rewardEntry.Unit = strings.TrimSpace(rewardEntry.Unit)
+		if err := rewardEntry.Validate(); err != nil {
+			return domain.RewardDecision{}, false, err
+		}
+		if rewardEntry.PublisherID != event.PublisherID ||
+			rewardEntry.EventID != event.EventID ||
+			rewardEntry.CampaignID != event.CampaignID ||
+			rewardEntry.UserID != event.UserID ||
+			rewardEntry.RuleVersion != decision.RuleVersion ||
+			rewardEntry.Amount != decision.Amount ||
+			rewardEntry.Unit != decision.Unit {
+			return domain.RewardDecision{}, false, ErrRewardSourceMismatch
+		}
+	} else if reward != nil {
+		return domain.RewardDecision{}, false, domain.ErrInvalidRecord
+	}
+
+	sourceKey := eventKey{publisherID: event.PublisherID, eventID: event.EventID}
+	dKey := decisionKey{publisherID: event.PublisherID, eventID: event.EventID, campaignID: event.CampaignID}
+	rKey := rewardKey{publisherID: event.PublisherID, eventID: event.EventID, campaignID: event.CampaignID}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	event, exists := s.engagements[sourceEventKey]
+	if existing, exists := s.decisions[dKey]; exists {
+		return existing, false, nil
+	}
+	accepted, exists := s.engagements[sourceKey]
 	if !exists {
-		return false, ErrEventNotFound
+		return domain.RewardDecision{}, false, ErrEventNotFound
 	}
-	if event.CampaignID != key.campaignID || event.UserID != reward.UserID {
-		return false, ErrRewardSourceMismatch
+	if !sameEngagement(accepted, event) {
+		return domain.RewardDecision{}, false, ErrRewardSourceMismatch
 	}
-	if existing, exists := s.rewards[key]; exists {
-		if existing.Amount != reward.Amount || existing.Unit != reward.Unit {
-			return false, ErrRewardConflict
+	campaign, exists := s.campaigns[event.CampaignID]
+	if !exists || campaign.PublisherID != event.PublisherID {
+		return domain.RewardDecision{}, false, ErrRewardSourceMismatch
+	}
+
+	if !s.isCurrentDecision(event, decision) {
+		return domain.RewardDecision{}, false, ErrRewardRuleChanged
+	}
+	if campaign.Status != domain.CampaignActive {
+		decision = makeIneligible(decision, domain.RewardReasonCampaignInactive)
+	}
+	if decision.Eligible {
+		if campaign.MaxRewardsPerUser > 0 &&
+			s.rewardCount(event.CampaignID, event.PublisherID, event.UserID) >= campaign.MaxRewardsPerUser {
+			decision = makeIneligible(decision, domain.RewardReasonUserLimitReached)
+		} else if campaign.MaxRewardsTotal > 0 &&
+			s.rewardCount(event.CampaignID, event.PublisherID, "") >= campaign.MaxRewardsTotal {
+			decision = makeIneligible(decision, domain.RewardReasonCampaignLimitHit)
 		}
-		return false, nil
 	}
-	if _, exists := s.rewardIDs[reward.RewardID]; exists {
-		return false, ErrDuplicateReward
+	if err := decision.Validate(); err != nil {
+		return domain.RewardDecision{}, false, err
 	}
-	s.rewards[key] = reward
-	s.rewardIDs[reward.RewardID] = key
-	return true, nil
+	if decision.Eligible {
+		if _, exists := s.rewards[rKey]; exists {
+			return domain.RewardDecision{}, false, ErrRewardAlreadyExists
+		}
+		if _, exists := s.rewardIDs[rewardEntry.RewardID]; exists {
+			return domain.RewardDecision{}, false, ErrDuplicateReward
+		}
+		s.rewards[rKey] = rewardEntry
+		s.rewardIDs[rewardEntry.RewardID] = rKey
+		outboxID := outboxEventID(event.PublisherID, event.EventID, domain.EventPayoutCreated)
+		s.outbox[outboxID] = domain.OutboxEvent{
+			ID:            outboxID,
+			EventType:     domain.EventPayoutCreated,
+			AggregateID:   rewardEntry.RewardID,
+			CorrelationID: correlationID,
+			OccurredAt:    rewardEntry.CreatedAt,
+			Engagement:    event,
+			Reward:        rewardEntry,
+			CreatedAt:     rewardEntry.CreatedAt,
+		}
+	}
+	s.decisions[dKey] = decision
+	return decision, decision.Eligible, nil
 }
 
 func (s *MemoryStore) Engagement(publisherID, eventID string) (domain.EngagementEvent, bool) {
@@ -243,9 +381,19 @@ func (s *MemoryStore) Reward(publisherID, eventID, campaignID, ruleVersion strin
 		publisherID: strings.TrimSpace(publisherID),
 		eventID:     strings.TrimSpace(eventID),
 		campaignID:  strings.TrimSpace(campaignID),
-		ruleVersion: strings.TrimSpace(ruleVersion),
 	}]
-	return reward, exists
+	return reward, exists && reward.RuleVersion == strings.TrimSpace(ruleVersion)
+}
+
+func (s *MemoryStore) Decision(publisherID, eventID, campaignID string) (domain.RewardDecision, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	decision, exists := s.decisions[decisionKey{
+		publisherID: strings.TrimSpace(publisherID),
+		eventID:     strings.TrimSpace(eventID),
+		campaignID:  strings.TrimSpace(campaignID),
+	}]
+	return decision, exists
 }
 
 func (s *MemoryStore) PendingOutbox(limit int) []domain.OutboxEvent {
@@ -286,8 +434,74 @@ func (s *MemoryStore) MarkOutboxPublished(eventID string) error {
 	return nil
 }
 
-func outboxEventID(publisherID, eventID string) string {
-	return fmt.Sprintf("%d:%s:%d:%s", len(publisherID), publisherID, len(eventID), eventID)
+func outboxEventID(publisherID, eventID, eventType string) string {
+	return fmt.Sprintf("%d:%s:%d:%s:%d:%s", len(publisherID), publisherID, len(eventID), eventID, len(eventType), eventType)
+}
+
+func (s *MemoryStore) hasConflictingActiveRuleVersion(campaignID, eventType, version string) bool {
+	for _, existing := range s.rewardRules {
+		if existing.Enabled &&
+			existing.CampaignID == campaignID &&
+			existing.EventType == eventType &&
+			existing.Version != version {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MemoryStore) isCurrentDecision(event domain.EngagementEvent, decision domain.RewardDecision) bool {
+	var best *domain.RewardRule
+	hasActiveRule := false
+	for _, rule := range s.rewardRules {
+		if !rule.Enabled ||
+			rule.CampaignID != event.CampaignID ||
+			rule.EventType != event.EventType {
+			continue
+		}
+		hasActiveRule = true
+		if rule.Version != decision.RuleVersion {
+			return false
+		}
+		if rule.MinimumDurationSeconds > event.DurationSeconds {
+			continue
+		}
+		if best == nil || rule.MinimumDurationSeconds > best.MinimumDurationSeconds {
+			candidate := rule
+			best = &candidate
+		}
+	}
+	if !hasActiveRule {
+		return decision.ReasonCode == domain.RewardReasonNoActiveRule && !decision.Eligible
+	}
+	if best == nil {
+		return decision.ReasonCode == domain.RewardReasonActivityTooShort && !decision.Eligible
+	}
+	return decision.Eligible &&
+		decision.ReasonCode == domain.RewardReasonEligible &&
+		best.ID == decision.RuleID &&
+		best.RewardAmount == decision.Amount &&
+		best.RewardUnit == decision.Unit
+}
+
+func (s *MemoryStore) rewardCount(campaignID, publisherID, userID string) int {
+	count := 0
+	for key, reward := range s.rewards {
+		if key.campaignID == campaignID &&
+			key.publisherID == publisherID &&
+			(userID == "" || reward.UserID == userID) {
+			count++
+		}
+	}
+	return count
+}
+
+func makeIneligible(decision domain.RewardDecision, reason string) domain.RewardDecision {
+	decision.Eligible = false
+	decision.ReasonCode = reason
+	decision.Amount = 0
+	decision.Unit = ""
+	return decision
 }
 
 func sameEngagement(left, right domain.EngagementEvent) bool {

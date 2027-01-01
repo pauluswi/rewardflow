@@ -22,14 +22,21 @@ var (
 	ErrEventNotFound             = errors.New("engagement event not found")
 	ErrRewardSourceMismatch      = errors.New("reward does not match its source event")
 	ErrOutboxEventNotFound       = errors.New("outbox event not found")
+	ErrActiveRuleVersionConflict = errors.New("another reward rule version is already active")
+	ErrRewardRuleNotFound        = errors.New("reward rule version not found")
+	ErrRewardRuleChanged         = errors.New("reward rule changed before decision was committed")
+	ErrRewardAlreadyExists       = errors.New("reward already exists for event and campaign")
 )
 
 type Store interface {
 	AddPublisher(domain.Publisher) error
 	AddCampaign(domain.Campaign) error
 	AddRewardRule(domain.RewardRule) error
+	ActivateRewardRuleVersion(string, string, string) error
 	AcceptEngagement(domain.EngagementEvent, string) (domain.EngagementEvent, bool, error)
-	CreateReward(domain.RewardLedgerEntry) (bool, error)
+	RewardRulesFor(string, string) []domain.RewardRule
+	Decision(string, string, string) (domain.RewardDecision, bool)
+	CommitRewardDecision(domain.EngagementEvent, domain.RewardDecision, *domain.RewardLedgerEntry, string) (domain.RewardDecision, bool, error)
 	PendingOutbox(int) []domain.OutboxEvent
 	MarkOutboxPublished(string) error
 }

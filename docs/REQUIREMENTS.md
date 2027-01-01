@@ -264,7 +264,10 @@ Example initial reward policy:
   Completed referral                  N/A   500 points
 
 The policy is illustrative and must be configurable rather than embedded
-as fixed application logic.
+as fixed application logic. Multiple duration tiers may share one rule
+version; only one version may be active for a campaign and event type at
+a time. Campaigns may define per-user and total reward limits, where zero
+means unlimited.
 
 ### FR-004 --- Reward Ledger
 

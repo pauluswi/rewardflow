@@ -1,6 +1,6 @@
 # Architecture Diagram
 
-RewardFlow is currently an early-stage Go application with authenticated engagement ingestion, an in-memory outbox, a bounded in-process transport, and retrying workers. The diagrams describe implemented components only; reward calculation and callback delivery are future capabilities.
+RewardFlow is a local-first Go application with authenticated engagement ingestion, configurable reward tiers, an auditable in-memory ledger, and a bounded in-process event pipeline. The diagrams describe implemented components; signed callback delivery remains future work.
 
 ## Application Architecture
 
@@ -15,7 +15,7 @@ flowchart TD
         OutboxPublisher["Outbox publisher"]
         Bus["Bounded in-process event bus"]
         Workers["Retrying worker pool"]
-        Processor["Current event logger"]
+        Processor["Reward engine and payout consumer"]
         Config["Environment configuration"]
     end
     subgraph StateLayer["In-process state"]
@@ -30,7 +30,7 @@ flowchart TD
     MemoryStore -->|"pending events"| OutboxPublisher
     OutboxPublisher -->|"publishes"| Bus
     Bus -->|"delivers"| Workers
-    Workers -->|"processes"| Processor
+    Workers -->|"evaluates engagement and consumes payout"| Processor
     MemoryStore -->|"stores"| Domain
     Config -->|"sets credentials and limits"| Handler
     Config -->|"sets address and shutdown timeout"| Server
@@ -42,20 +42,22 @@ flowchart TD
 | --- | --- | --- | --- |
 | Language | Go | Module targets 1.22; tested with 1.27.5 | Application runtime and standard library HTTP server |
 | Configuration | Environment variables | N/A | Listen address, shutdown timeout, demo credentials, and event limits |
-| State | In-memory Go maps with synchronization | N/A | Process-local publisher, campaign, event, rule, and reward records |
+| State | In-memory Go maps with synchronization | N/A | Process-local publisher, campaign, event, rule, decision, ledger, and outbox records |
 | Event transport | Bounded in-process Go channels | N/A | Moves outbox events to a fixed-size worker pool with backpressure |
 | Worker processing | Go goroutines | N/A | Retries processing failures and records exhausted deliveries in an in-memory dead-letter queue |
+| Reward engine | Go domain service | N/A | Applies active versioned tiers and commits decisions, ledger entries, and payout events atomically |
 | Demo | Bash and curl | System versions | Build, start, and check the local server |
 
 ### Data Storage & External Services
 
-The current store, outbox, and dead-letter queue are in memory and lose all state when the process stops. The running application does not connect to a database, message broker, cache, or external partner API. A local demo publisher and campaign are seeded on startup; the HTTP API authenticates the mock bearer token before accepting its engagement. The outbox publisher forwards events to a bounded in-process bus, where workers retry failures and record exhausted messages in the dead-letter queue. SQL storage, Kafka, and partner integrations are optional future work described in the requirements.
+The current store, outbox, and dead-letter queue are in memory and lose all state when the process stops. The running application does not connect to a database, message broker, cache, or external partner API. A local demo publisher, campaign, and three versioned reward tiers are seeded on startup; the HTTP API authenticates the mock bearer token before accepting an engagement. Workers evaluate accepted engagements and atomically persist reward decisions, ledger entries, and payout-created outbox events while enforcing campaign and per-user limits. SQL storage, Kafka, and partner integrations are optional future work described in the requirements.
 
 ### Key Architectural Decisions
 
 - The initial showcase uses an in-memory store and requires no infrastructure containers.
 - Domain and store types are separated from the HTTP transport.
-- Accepted engagements and outbox records are inserted atomically; asynchronous work is passed through a bounded queue and worker pool.
+- Accepted engagements and outbox records are inserted atomically; reward decisions, ledger entries, and payout outbox events are committed atomically under the same store lock.
+- Reward tiers are data-driven and versioned; only one rule version per campaign and event type is active at a time.
 - The HTTP server handles termination signals and shuts down with a configurable timeout.
 
 ## Component Relationships
@@ -78,7 +80,8 @@ flowchart LR
         cPublisher["Outbox publisher"]
         cBus["Bounded in-process bus"]
         cWorkers["Retrying worker pool"]
-        cProcessor["Current event logger"]
+        cProcessor["Reward engine"]
+        cPayout["Payout event consumer"]
     end
     subgraph cDomain["Domain and state"]
         cStoreContract["Store interface"]
@@ -97,6 +100,8 @@ flowchart LR
     cPublisher -->|"publishes"| cBus
     cBus -->|"delivers"| cWorkers
     cWorkers -->|"processes"| cProcessor
+    cProcessor -->|"commits decision, ledger, and payout event"| cStoreContract
+    cWorkers -->|"consumes payout event"| cPayout
     cMemory -.->|"implements"| cStoreContract
     cMemory -->|"stores"| cRecords
 ```
@@ -109,5 +114,6 @@ flowchart LR
 | `internal/config` | Application startup | Configuration | Reads and validates environment-backed settings |
 | `internal/httpapi` | HTTP layer | Handler | Authenticates mock publisher requests, validates engagement payloads, and serves health endpoints |
 | `internal/eventing` | Event processing | Bus, publisher, and worker pool | Publishes pending outbox records through a bounded queue, retries failures, and manages dead letters |
-| `internal/store` | Domain and state | Interface and in-memory adapter | Defines store boundary and synchronizes process-local records |
-| `internal/domain` | Domain and state | Domain types | Defines publisher, campaign, rule, event, reward, and callback records |
+| `internal/rewards` | Business logic | Reward engine | Selects the best qualifying active rule and submits a deterministic decision |
+| `internal/store` | Domain and state | Interface and in-memory adapter | Synchronizes atomic decisions, immutable rewards, reward limits, and outbox records |
+| `internal/domain` | Domain and state | Domain types | Defines publisher, campaign, rule, event, decision, reward, and callback records |
