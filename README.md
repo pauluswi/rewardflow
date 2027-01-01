@@ -5,7 +5,7 @@
 
 RewardFlow is a Go portfolio project exploring reliable reward processing for publisher engagement events. The long-term showcase is designed around idempotent event handling, configurable reward rules, an auditable ledger, and signed publisher callbacks.
 
-The project is at an early foundation stage. Today, it starts a local HTTP server with health/readiness endpoints and an authenticated engagement ingestion endpoint backed by an in-memory store. Reward calculation, asynchronous event processing, and callback delivery are planned, not implemented yet.
+The project is at an early foundation stage. Today, it starts a local HTTP server with health/readiness endpoints and an authenticated engagement ingestion endpoint. Accepted events are atomically recorded with an in-memory outbox, then delivered through a bounded in-process queue to retrying workers. The current worker logs accepted events; reward calculation, ledger creation, and callback delivery are still planned.
 
 ## Architecture Diagram
 
@@ -19,6 +19,10 @@ flowchart TD
         Server["HTTP server and lifecycle"]
         API["Engagement and health handlers"]
         Auth["Mock publisher authentication"]
+        Outbox["Outbox publisher"]
+        Bus["Bounded in-process event bus"]
+        Workers["Retrying worker pool"]
+        Processor["Current event logger"]
         Domain["Domain records and validation"]
         Store["In-memory store"]
         Config["Environment configuration"]
@@ -27,13 +31,19 @@ flowchart TD
     Client -->|"HTTP requests"| Server
     Server -->|"routes requests"| API
     API -->|"authenticates publisher"| Auth
-    API -->|"accepts engagement"| Store
+    API -->|"stores event and outbox atomically"| Store
     API -->|"checks readiness"| Store
+    Store -->|"pending events"| Outbox
+    Outbox -->|"publishes"| Bus
+    Bus -->|"delivers"| Workers
+    Workers -->|"processes"| Processor
     Store -->|"holds domain records"| Domain
     Config -->|"configures address and shutdown"| Server
 ```
 
-Planned capabilities include an in-process event transport, reward evaluation and ledger entries, and HMAC-signed callbacks to simulated publishers. These will be added incrementally; they are not represented as working components in the current diagram.
+Planned capabilities include reward evaluation and ledger entries, and HMAC-signed callbacks to simulated publishers. These will be added incrementally; they are not represented as working components in the current diagram.
+
+Event delivery is not exactly-once. Consumers must use event IDs and idempotent state changes so a duplicate delivery cannot repeat business effects.
 
 ## Run the Demo
 
@@ -43,7 +53,7 @@ Requirements: Go 1.22 or later and `curl`.
 ./demo.sh
 ```
 
-The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness, liveness, and a sample authenticated engagement submission. Press Ctrl-C to stop it. To run the checks and exit automatically:
+The script builds the app, starts the server at `127.0.0.1:8080`, and checks readiness, liveness, and a sample authenticated engagement submission. The worker logs the accepted event; it does not calculate a reward yet. Press Ctrl-C to stop it. To run the checks and exit automatically:
 
 ```sh
 ./demo.sh --check

@@ -158,7 +158,7 @@ func (h *handler) acceptEngagement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accepted, _, err := h.store.AcceptEngagement(event)
+	accepted, _, err := h.store.AcceptEngagement(event, correlationID)
 	if err != nil {
 		h.writeStoreError(w, err, correlationID)
 		return

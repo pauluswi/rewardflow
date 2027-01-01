@@ -21,12 +21,15 @@ var (
 	ErrUnsupportedEventType      = errors.New("event type is not allowed for publisher")
 	ErrEventNotFound             = errors.New("engagement event not found")
 	ErrRewardSourceMismatch      = errors.New("reward does not match its source event")
+	ErrOutboxEventNotFound       = errors.New("outbox event not found")
 )
 
 type Store interface {
 	AddPublisher(domain.Publisher) error
 	AddCampaign(domain.Campaign) error
 	AddRewardRule(domain.RewardRule) error
-	AcceptEngagement(domain.EngagementEvent) (domain.EngagementEvent, bool, error)
+	AcceptEngagement(domain.EngagementEvent, string) (domain.EngagementEvent, bool, error)
 	CreateReward(domain.RewardLedgerEntry) (bool, error)
+	PendingOutbox(int) []domain.OutboxEvent
+	MarkOutboxPublished(string) error
 }

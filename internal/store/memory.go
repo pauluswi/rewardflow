@@ -1,8 +1,11 @@
 package store
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pauluswi/rewardflow/internal/domain"
 )
@@ -35,6 +38,7 @@ type MemoryStore struct {
 	engagements map[eventKey]domain.EngagementEvent
 	rewards     map[rewardKey]domain.RewardLedgerEntry
 	rewardIDs   map[string]rewardKey
+	outbox      map[string]domain.OutboxEvent
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -48,6 +52,7 @@ func NewMemoryStore() *MemoryStore {
 		engagements: make(map[eventKey]domain.EngagementEvent),
 		rewards:     make(map[rewardKey]domain.RewardLedgerEntry),
 		rewardIDs:   make(map[string]rewardKey),
+		outbox:      make(map[string]domain.OutboxEvent),
 	}
 }
 
@@ -119,7 +124,7 @@ func (s *MemoryStore) AddRewardRule(rule domain.RewardRule) error {
 	return nil
 }
 
-func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent) (domain.EngagementEvent, bool, error) {
+func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent, correlationID string) (domain.EngagementEvent, bool, error) {
 	event.PublisherID = strings.TrimSpace(event.PublisherID)
 	event.EventID = strings.TrimSpace(event.EventID)
 	event.UserID = strings.TrimSpace(event.UserID)
@@ -127,6 +132,9 @@ func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent) (domain.Eng
 	event.EventType = strings.TrimSpace(event.EventType)
 	if err := event.Validate(); err != nil {
 		return domain.EngagementEvent{}, false, err
+	}
+	if strings.TrimSpace(correlationID) == "" {
+		return domain.EngagementEvent{}, false, domain.ErrInvalidRecord
 	}
 	key := eventKey{
 		publisherID: event.PublisherID,
@@ -163,6 +171,16 @@ func (s *MemoryStore) AcceptEngagement(event domain.EngagementEvent) (domain.Eng
 		return domain.EngagementEvent{}, false, ErrCampaignInactive
 	}
 	s.engagements[key] = event
+	outboxID := outboxEventID(event.PublisherID, event.EventID)
+	s.outbox[outboxID] = domain.OutboxEvent{
+		ID:            outboxID,
+		EventType:     "engagement.accepted.v1",
+		AggregateID:   event.EventID,
+		CorrelationID: correlationID,
+		OccurredAt:    event.OccurredAt,
+		Engagement:    event,
+		CreatedAt:     time.Now().UTC(),
+	}
 	return event, true, nil
 }
 
@@ -228,6 +246,48 @@ func (s *MemoryStore) Reward(publisherID, eventID, campaignID, ruleVersion strin
 		ruleVersion: strings.TrimSpace(ruleVersion),
 	}]
 	return reward, exists
+}
+
+func (s *MemoryStore) PendingOutbox(limit int) []domain.OutboxEvent {
+	if limit <= 0 {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	events := make([]domain.OutboxEvent, 0, len(s.outbox))
+	for _, event := range s.outbox {
+		if !event.Published {
+			events = append(events, event)
+		}
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].CreatedAt.Equal(events[j].CreatedAt) {
+			return events[i].ID < events[j].ID
+		}
+		return events[i].CreatedAt.Before(events[j].CreatedAt)
+	})
+	if len(events) > limit {
+		events = events[:limit]
+	}
+	return events
+}
+
+func (s *MemoryStore) MarkOutboxPublished(eventID string) error {
+	eventID = strings.TrimSpace(eventID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	event, exists := s.outbox[eventID]
+	if !exists {
+		return ErrOutboxEventNotFound
+	}
+	event.Published = true
+	s.outbox[eventID] = event
+	return nil
+}
+
+func outboxEventID(publisherID, eventID string) string {
+	return fmt.Sprintf("%d:%s:%d:%s", len(publisherID), publisherID, len(eventID), eventID)
 }
 
 func sameEngagement(left, right domain.EngagementEvent) bool {

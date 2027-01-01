@@ -147,6 +147,9 @@ type OutboxEvent struct {
 	AggregateID   string
 	CorrelationID string
 	OccurredAt    time.Time
+	Engagement    EngagementEvent
+	CreatedAt     time.Time
+	Published     bool
 }
 
 type CallbackDeliveryStatus string

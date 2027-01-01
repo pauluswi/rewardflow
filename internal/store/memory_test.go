@@ -14,7 +14,7 @@ func TestAcceptEngagementIsIdempotent(t *testing.T) {
 	s := newSeededStore(t)
 	event := testEngagement()
 
-	first, created, err := s.AcceptEngagement(event)
+	first, created, err := s.AcceptEngagement(event, "corr-test")
 	if err != nil {
 		t.Fatalf("AcceptEngagement() error = %v", err)
 	}
@@ -22,7 +22,7 @@ func TestAcceptEngagementIsIdempotent(t *testing.T) {
 		t.Fatal("first AcceptEngagement() created = false, want true")
 	}
 
-	second, created, err := s.AcceptEngagement(event)
+	second, created, err := s.AcceptEngagement(event, "corr-test")
 	if err != nil {
 		t.Fatalf("duplicate AcceptEngagement() error = %v", err)
 	}
@@ -32,10 +32,48 @@ func TestAcceptEngagementIsIdempotent(t *testing.T) {
 	if second != first {
 		t.Fatalf("duplicate returned %#v, want original %#v", second, first)
 	}
+	pending := s.PendingOutbox(10)
+	if len(pending) != 1 {
+		t.Fatalf("pending outbox count = %d, want 1", len(pending))
+	}
+	if pending[0].EventType != "engagement.accepted.v1" ||
+		pending[0].AggregateID != event.EventID ||
+		pending[0].CorrelationID != "corr-test" ||
+		pending[0].Engagement != event {
+		t.Fatalf("outbox event = %#v, does not match accepted event", pending[0])
+	}
 
 	event.DurationSeconds++
-	if _, _, err := s.AcceptEngagement(event); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, _, err := s.AcceptEngagement(event, "corr-test"); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("conflicting duplicate error = %v, want %v", err, ErrIdempotencyConflict)
+	}
+}
+
+func TestAcceptEngagementRequiresCorrelationID(t *testing.T) {
+	s := newSeededStore(t)
+	if _, _, err := s.AcceptEngagement(testEngagement(), " "); !errors.Is(err, domain.ErrInvalidRecord) {
+		t.Fatalf("AcceptEngagement() error = %v, want %v", err, domain.ErrInvalidRecord)
+	}
+	if pending := s.PendingOutbox(10); len(pending) != 0 {
+		t.Fatalf("pending outbox count = %d, want 0", len(pending))
+	}
+}
+
+func TestMarkOutboxPublishedRemovesEventFromPending(t *testing.T) {
+	s := newSeededStore(t)
+	event, _, err := s.AcceptEngagement(testEngagement(), "corr-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outboxID := outboxEventID(event.PublisherID, event.EventID)
+	if err := s.MarkOutboxPublished(outboxID); err != nil {
+		t.Fatalf("MarkOutboxPublished() error = %v", err)
+	}
+	if pending := s.PendingOutbox(10); len(pending) != 0 {
+		t.Fatalf("pending outbox count = %d, want 0", len(pending))
+	}
+	if err := s.MarkOutboxPublished("missing"); !errors.Is(err, ErrOutboxEventNotFound) {
+		t.Fatalf("MarkOutboxPublished(missing) error = %v, want %v", err, ErrOutboxEventNotFound)
 	}
 }
 
@@ -50,7 +88,7 @@ func TestAcceptEngagementRejectsPublisherCampaignMismatch(t *testing.T) {
 
 	event := testEngagement()
 	event.PublisherID = "publisher-2"
-	if _, _, err := s.AcceptEngagement(event); !errors.Is(err, ErrPublisherCampaignMismatch) {
+	if _, _, err := s.AcceptEngagement(event, "corr-test"); !errors.Is(err, ErrPublisherCampaignMismatch) {
 		t.Fatalf("AcceptEngagement() error = %v, want %v", err, ErrPublisherCampaignMismatch)
 	}
 }
@@ -76,7 +114,7 @@ func TestAddRewardRuleRejectsDuplicateVersionAndEventType(t *testing.T) {
 
 func TestCreateRewardIsUniqueAndImmutable(t *testing.T) {
 	s := newSeededStore(t)
-	if _, created, err := s.AcceptEngagement(testEngagement()); err != nil || !created {
+	if _, created, err := s.AcceptEngagement(testEngagement(), "corr-test"); err != nil || !created {
 		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
 	}
 	first := testReward()
@@ -127,7 +165,7 @@ func TestConcurrentDuplicateEngagementsCreateOneRecord(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, wasCreated, err := s.AcceptEngagement(testEngagement())
+			_, wasCreated, err := s.AcceptEngagement(testEngagement(), "corr-test")
 			if err != nil {
 				errs <- err
 				return
@@ -149,7 +187,7 @@ func TestConcurrentDuplicateEngagementsCreateOneRecord(t *testing.T) {
 
 func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
 	s := newSeededStore(t)
-	if _, created, err := s.AcceptEngagement(testEngagement()); err != nil || !created {
+	if _, created, err := s.AcceptEngagement(testEngagement(), "corr-test"); err != nil || !created {
 		t.Fatalf("AcceptEngagement() created = %t, error = %v", created, err)
 	}
 	const workers = 32
@@ -183,7 +221,7 @@ func TestConcurrentDuplicateRewardsCreateOneLedgerEntry(t *testing.T) {
 
 func TestMemoryStoreStartsEmpty(t *testing.T) {
 	first := newSeededStore(t)
-	if _, _, err := first.AcceptEngagement(testEngagement()); err != nil {
+	if _, _, err := first.AcceptEngagement(testEngagement(), "corr-test"); err != nil {
 		t.Fatal(err)
 	}
 
