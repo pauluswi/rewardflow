@@ -1,15 +1,17 @@
 # Architecture Diagram
 
-RewardFlow is a local-first Go application that accepts authenticated publisher events, calculates rewards, and processes payouts and signed callbacks asynchronously. Phase 7 adds scoped reporting, OpenTelemetry trace propagation, and OAuth2/mTLS partner adapters backed by local mock services.
+RewardFlow is a local-first Go application that accepts authenticated publisher events, calculates rewards, and processes payouts and signed callbacks asynchronously. The embedded local dashboard provides a no-build browser view of the engagement, reward, payout, and callback flow.
 
 ## Application Architecture
 
 <!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
 ```mermaid
 flowchart TD
-    Caller["Publisher client"]
+    Caller["Publisher API client"]
+    Browser["Local browser"]
     subgraph AppLayer["RewardFlow application"]
         Server["Go HTTP server"]
+        Dashboard["Embedded dashboard"]
         Handler["Engagement and reporting handlers"]
         Auth["Mock bearer authentication"]
         OutboxPublisher["Outbox publisher"]
@@ -36,6 +38,9 @@ flowchart TD
     end
 
     Caller -->|"HTTP requests"| Server
+    Browser -->|"loads dashboard"| Server
+    Server -->|"serves embedded HTML and assets"| Dashboard
+    Dashboard -->|"submits engagements and reads reports"| Handler
     Server -->|"routes requests"| Handler
     Handler -->|"authenticates publisher"| Auth
     Handler -->|"stores engagements and reads reports"| MemoryStore
@@ -104,6 +109,7 @@ flowchart LR
     end
     subgraph cHTTP["HTTP layer"]
         cServer["Standard library HTTP server"]
+        cDashboard["Embedded dashboard UI"]
         cHandler["Engagement and operational handlers"]
         cReports["Publisher reporting handlers"]
         cAuth["Mock bearer authentication"]
@@ -142,6 +148,8 @@ flowchart LR
     cMain -->|"starts and stops"| cLifecycle
     cLifecycle -->|"serves"| cServer
     cServer -->|"routes"| cHandler
+    cServer -->|"serves page and assets"| cDashboard
+    cDashboard -->|"submits events and reads reports"| cHandler
     cHandler -->|"validates credentials"| cAuth
     cHandler -->|"serves scoped reports"| cReports
     cHandler -->|"stores event and outbox"| cStoreContract
@@ -178,7 +186,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `cmd/rewardflow` | Application startup | Command | Builds dependencies, starts local partner and publisher simulators, and runs the HTTP server |
 | `internal/config` | Application startup | Configuration | Reads and validates environment-backed settings |
-| `internal/httpapi` | HTTP layer | Handler | Authenticates publisher requests, validates engagement payloads, and serves reports and operational endpoints |
+| `internal/httpapi` | HTTP layer | Handler and embedded UI | Authenticates publisher requests, serves reports and operational endpoints, and hosts a no-build dashboard |
 | `internal/eventing` | Event processing | Bus, publisher, and worker pool | Publishes pending outbox records through a bounded queue, retries failures, and manages dead letters |
 | `internal/rewards` | Business logic | Reward engine | Selects the best qualifying active rule and submits a deterministic decision |
 | `internal/partner` | Partner integrations | Adapter, token source, and local simulators | Normalizes payout results, caches OAuth2 tokens, validates/rotates mTLS certificates, and deduplicates local mock payouts |

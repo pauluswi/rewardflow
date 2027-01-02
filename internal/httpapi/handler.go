@@ -87,6 +87,9 @@ func NewHandler(state store.Store, config Config) http.Handler {
 	}
 	h := &handler{store: state, config: config, metrics: metrics}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", h.dashboard)
+	mux.HandleFunc("GET /assets/dashboard.css", h.dashboardAsset("dashboard.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/dashboard.js", h.dashboardAsset("dashboard.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/readyz", h.ready)
 	mux.HandleFunc("/api/v1/engagements", h.acceptEngagement)
@@ -210,7 +213,8 @@ func validCorrelationID(value string) bool {
 
 func metricRoute(path string) string {
 	switch path {
-	case "/healthz", "/readyz", "/version", "/metrics", "/api/v1/engagements":
+	case "/", "/assets/dashboard.css", "/assets/dashboard.js",
+		"/healthz", "/readyz", "/version", "/metrics", "/api/v1/engagements":
 		return path
 	}
 	const publisherRoutePrefix = "/api/v1/publishers/"

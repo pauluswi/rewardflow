@@ -10,6 +10,16 @@ servers:
   - url: http://127.0.0.1:8080
     description: Default local demo server
 paths:
+  /:
+    get:
+      summary: Load the embedded local dashboard
+      responses:
+        "200":
+          description: Single-page interface for the local demo.
+          content:
+            text/html:
+              schema:
+                type: string
   /healthz:
     get:
       summary: Check whether the process is alive

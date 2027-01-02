@@ -26,14 +26,16 @@ The application atomically records engagement events and outbox entries, evaluat
 
 ## Architecture
 
-The current implementation is intentionally small and runs as one Go process. It uses no database, message broker, or infrastructure containers.
+The current implementation is intentionally small and runs as one Go process. It includes an embedded local dashboard and requires no database, message broker, or infrastructure containers.
 
 <!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
 ```mermaid
 flowchart TD
-    Client["Local HTTP client"]
+    Client["Publisher API client"]
+    Browser["Local browser"]
     subgraph App["RewardFlow Go application"]
         Server["HTTP server and lifecycle"]
+        Dashboard["Embedded dashboard"]
         API["Engagement, reporting, and operational handlers"]
         Auth["Mock publisher authentication"]
         Outbox["Outbox publisher"]
@@ -58,6 +60,9 @@ flowchart TD
     end
 
     Client -->|"HTTP requests"| Server
+    Browser -->|"loads dashboard"| Server
+    Server -->|"serves embedded HTML and assets"| Dashboard
+    Dashboard -->|"submits events and queries reports"| API
     Server -->|"routes requests"| API
     API -->|"authenticates publisher"| Auth
     API -->|"stores event and outbox atomically"| Store
@@ -100,6 +105,8 @@ The script builds the app, starts the API at `127.0.0.1:8080`, and checks readin
 ./demo.sh --check
 ```
 
+With the demo running, open [http://127.0.0.1:8080](http://127.0.0.1:8080) for the local dashboard. Enter the demo bearer token, choose OAuth2 or mTLS, and submit an engagement to follow its reward, payout, and callback. The token is used for requests in the current page only and is not saved in browser storage.
+
 The listen address can be changed with `REWARDFLOW_HTTP_ADDR`, for example:
 
 ```sh
@@ -110,6 +117,7 @@ Available endpoints:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/` | Local dashboard for submitting engagements and viewing reports |
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness |
 | `GET` | `/version` | Service and Go build information |

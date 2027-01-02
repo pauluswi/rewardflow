@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>RewardFlow Local Dashboard</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="RewardFlow home">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span>reward<span class="brand-accent">flow</span></span>
+      </a>
+      <div class="local-badge"><span class="live-dot"></span> LOCAL DEMO <span class="badge-divider">/</span> IN-MEMORY</div>
+    </header>
+
+    <section class="intro">
+      <div>
+        <p class="eyebrow">PUBLISHER REWARD PIPELINE</p>
+        <h1>Make every moment <span>count.</span></h1>
+        <p class="subtitle">Submit an engagement and follow it through reward calculation, partner payout, and signed callback delivery.</p>
+      </div>
+      <div class="service-state" id="service-state" role="status">
+        <span class="state-dot"></span>
+        <span id="service-state-text">Checking service</span>
+      </div>
+    </section>
+
+    <section class="stats-grid" aria-label="Publisher summary">
+      <article class="stat-card">
+        <span class="stat-label">ENGAGEMENTS</span>
+        <strong class="stat-value" id="stat-engagements">--</strong>
+        <span class="stat-foot">accepted events</span>
+      </article>
+      <article class="stat-card">
+        <span class="stat-label">REWARDS</span>
+        <strong class="stat-value" id="stat-rewards">--</strong>
+        <span class="stat-foot" id="stat-reward-amount">ledger entries</span>
+      </article>
+      <article class="stat-card">
+        <span class="stat-label">PARTNER ROUTES</span>
+        <strong class="stat-value" id="stat-payouts">2</strong>
+        <span class="stat-foot">OAuth2 + mutual TLS mocks</span>
+      </article>
+      <article class="stat-card">
+        <span class="stat-label">CALLBACKS</span>
+        <strong class="stat-value" id="stat-callbacks">--</strong>
+        <span class="stat-foot" id="stat-callback-foot">signed delivery status</span>
+      </article>
+    </section>
+
+    <section class="content-grid">
+      <article class="panel submit-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">TRY THE PIPELINE</p>
+            <h2>Submit engagement</h2>
+          </div>
+          <span class="step-count">01 — 04</span>
+        </div>
+        <form id="engagement-form">
+          <label for="publisher-id">Publisher ID</label>
+          <input id="publisher-id" name="publisher_id" value="PUB-DEMO-001" autocomplete="organization" required>
+
+          <label for="publisher-token">Demo bearer token</label>
+          <input id="publisher-token" name="token" type="password" placeholder="local-demo-token" autocomplete="off" required>
+          <p class="field-hint">Used for this session only; never saved in browser storage.</p>
+
+          <label for="user-id">User reference</label>
+          <input id="user-id" name="user_id" value="USER-DEMO-001" required>
+
+          <label for="campaign-id">Payout integration</label>
+          <select id="campaign-id" name="campaign_id">
+            <option value="CAM-DEMO-001">OAuth2 client credentials</option>
+            <option value="CAM-DEMO-MTLS-001">Mutual TLS certificate</option>
+          </select>
+
+          <label for="duration">Session duration</label>
+          <div class="input-suffix">
+            <input id="duration" name="duration_seconds" type="number" min="1" max="86400" step="1" value="600" required>
+            <span>seconds</span>
+          </div>
+          <p class="field-hint">Reward tiers start at 300 seconds. A 600-second session earns 100 points.</p>
+
+          <button class="primary-button" id="submit-button" type="submit">
+            <span>Run reward flow</span><span aria-hidden="true">↗</span>
+          </button>
+          <p class="form-message" id="form-message" role="status" aria-live="polite"></p>
+        </form>
+      </article>
+
+      <article class="panel journey-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">LIVE EVENT</p>
+            <h2>Processing journey</h2>
+          </div>
+          <span class="correlation-tag" id="correlation-id">Awaiting event</span>
+        </div>
+        <ol class="journey" id="journey">
+          <li class="journey-step" data-step="accepted">
+            <span class="step-marker">1</span>
+            <div><strong>Engagement accepted</strong><p>Authenticated publisher event enters the in-memory outbox.</p></div>
+            <span class="step-status">WAITING</span>
+          </li>
+          <li class="journey-step" data-step="reward">
+            <span class="step-marker">2</span>
+            <div><strong>Reward calculated</strong><p>Versioned rules and campaign limits are applied.</p></div>
+            <span class="step-status">WAITING</span>
+          </li>
+          <li class="journey-step" data-step="payout">
+            <span class="step-marker">3</span>
+            <div><strong>Partner payout</strong><p>OAuth2 token exchange or mutually authenticated TLS.</p></div>
+            <span class="step-status">WAITING</span>
+          </li>
+          <li class="journey-step" data-step="callback">
+            <span class="step-marker">4</span>
+            <div><strong>Signed callback</strong><p>HMAC-protected delivery to the local publisher simulator.</p></div>
+            <span class="step-status">WAITING</span>
+          </li>
+        </ol>
+        <div class="trace-note"><span aria-hidden="true">◎</span> Trace context follows the event through each async step. See spans in the server terminal.</div>
+      </article>
+    </section>
+
+    <section class="records-grid">
+      <article class="panel records-panel">
+        <div class="panel-heading">
+          <div><p class="eyebrow">AUDITABLE LEDGER</p><h2>Recent rewards</h2></div>
+          <button class="text-button" id="refresh-button" type="button">Refresh <span aria-hidden="true">↻</span></button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>REWARD</th><th>USER</th><th>AMOUNT</th><th>CREATED</th></tr></thead>
+            <tbody id="rewards-body"><tr><td class="empty-state" colspan="4">Enter your token to load publisher data.</td></tr></tbody>
+          </table>
+        </div>
+      </article>
+      <article class="panel records-panel">
+        <div class="panel-heading">
+          <div><p class="eyebrow">DELIVERY STATUS</p><h2>Callback history</h2></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>REWARD</th><th>STATUS</th><th>ATTEMPTS</th><th>HTTP</th></tr></thead>
+            <tbody id="deliveries-body"><tr><td class="empty-state" colspan="4">Waiting for delivery records.</td></tr></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <footer>
+      <span>RewardFlow <span id="version-label">local showcase</span></span>
+      <span>State is in-memory and resets when the server stops.</span>
+    </footer>
+  </main>
+</body>
+</html>

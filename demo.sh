@@ -90,6 +90,21 @@ if [ "$ready" != "ready" ]; then
   exit 1
 fi
 
+dashboard="$(curl -fsS --max-time 5 "$base_url/")"
+case "$dashboard" in
+  *'<title>RewardFlow Local Dashboard</title>'*) ;;
+  *)
+    printf 'Dashboard returned an unexpected response.\n' >&2
+    exit 1
+    ;;
+esac
+dashboard_css="$(curl -fsS --max-time 5 "$base_url/assets/dashboard.css")"
+dashboard_js="$(curl -fsS --max-time 5 "$base_url/assets/dashboard.js")"
+if ! printf '%s\n' "$dashboard_css" | grep -q -- '--accent: #8be28a' ||
+  ! printf '%s\n' "$dashboard_js" | grep -q 'waitForRewardFlow'; then
+  printf 'Dashboard assets were not served correctly.\n' >&2
+  exit 1
+fi
 health="$(curl -fsS "$base_url/healthz")"
 version="$(curl -fsS "$base_url/version")"
 metrics="$(curl -fsS "$base_url/metrics")"
@@ -105,6 +120,7 @@ if ! printf '%s\n' "$metrics" | grep -q '^rewardflow_http_requests_total'; then
   exit 1
 fi
 occurred_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+today="${occurred_at%%T*}"
 engagement_response="$(
   curl -fsS --max-time 5 "$base_url/api/v1/engagements" \
     -H "Authorization: Bearer $publisher_token" \
@@ -132,12 +148,29 @@ case "$mtls_engagement_response" in
     ;;
 esac
 
-today="$(date -u '+%Y-%m-%d')"
 report_base="$base_url/api/v1/publishers/$publisher_id"
-statistics_response="$(
-  curl -fsS --max-time 5 "$report_base/statistics?start_date=$today&end_date=$today" \
-    -H "Authorization: Bearer $publisher_token"
-)"
+statistics_response=""
+attempt=0
+while [ "$attempt" -lt 50 ]; do
+  statistics_response="$(
+    curl -fsS --max-time 1 "$report_base/statistics?start_date=$today&end_date=$today" \
+      -H "Authorization: Bearer $publisher_token" 2>/dev/null || true
+  )"
+  case "$statistics_response" in
+    *'"engagement_count":2'*'"reward_count":2'*'"callback_delivery_count":2'*'"succeeded":2'*)
+      break
+      ;;
+  esac
+  attempt=$((attempt + 1))
+  sleep 0.2
+done
+case "$statistics_response" in
+  *'"engagement_count":2'*'"reward_count":2'*'"callback_delivery_count":2'*'"succeeded":2'*) ;;
+  *)
+    printf 'Timed out waiting for both demo reward flows to complete. Last statistics: %s\n' "$statistics_response" >&2
+    exit 1
+    ;;
+esac
 rewards_response="$(
   curl -fsS --max-time 5 "$report_base/rewards?start_date=$today&end_date=$today&limit=10&offset=0" \
     -H "Authorization: Bearer $publisher_token"
@@ -159,6 +192,20 @@ for report_response in "$statistics_response" "$rewards_response" "$deliveries_r
       ;;
   esac
 done
+case "$rewards_response" in
+  *'"total":2'*) ;;
+  *)
+    printf 'Expected two demo reward records, got: %s\n' "$rewards_response" >&2
+    exit 1
+    ;;
+esac
+case "$deliveries_response" in
+  *'"total":2'*'"status":"succeeded"'*) ;;
+  *)
+    printf 'Expected two successful callback deliveries, got: %s\n' "$deliveries_response" >&2
+    exit 1
+    ;;
+esac
 
 printf '\nRewardFlow is running.\n'
 printf 'Readiness: %s\n' "$ready"
@@ -169,6 +216,7 @@ printf 'Engagement API: %s\n' "$engagement_response"
 printf 'mTLS engagement: %s\n' "$mtls_engagement_response"
 printf 'Publisher reporting: statistics, rewards, deliveries, and daily reports available\n'
 printf 'Both 10-minute samples qualify for 100 points; OAuth2 and mTLS payouts run asynchronously.\n'
+printf 'Dashboard: %s/\n' "$base_url"
 if [ "$check_only" = true ]; then
   kill -TERM "$server_pid"
   if wait "$server_pid"; then
