@@ -1,5 +1,6 @@
 # RewardFlow
 
+[![Go CI](https://github.com/pauluswi/rewardflow/actions/workflows/go.yml/badge.svg?branch=main)](https://github.com/pauluswi/rewardflow/actions/workflows/go.yml)
 [![Go version](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/doc/install)
 ![Tracing](https://img.shields.io/badge/tracing-OpenTelemetry-7B3FE4?logo=opentelemetry&logoColor=white)
 ![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539?logo=openapiinitiative&logoColor=white)
