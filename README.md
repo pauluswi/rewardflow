@@ -218,6 +218,8 @@ go test -race ./...
 go vet ./...
 ```
 
+These checks, including the no-Docker demo smoke test, also run in GitHub Actions for pushes and pull requests.
+
 Format Go code before submitting changes:
 
 ```sh
