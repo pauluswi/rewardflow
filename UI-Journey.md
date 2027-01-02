@@ -63,6 +63,17 @@ The dashboard uses a stacked layout on narrow screens while retaining the summar
 - A duration below 300 seconds is accepted but is not eligible for a reward.
 - Callback retry and dead-letter states are reflected in the callback status pill and summary footers.
 
+## 7. Try callback failure scenarios
+
+Stop the default demo and start a scenario from the terminal:
+
+```sh
+./demo.sh retry
+./demo.sh dead-letter
+```
+
+The `retry` scenario first returns HTTP `429` and then succeeds on the next attempt. The `dead-letter` scenario returns HTTP `400` and prevents a successful callback. Use `./demo.sh --check retry` or `./demo.sh --check dead-letter` to verify the scenario automatically.
+
 ## Related documentation
 
 - [README](README.md)

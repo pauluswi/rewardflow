@@ -105,6 +105,19 @@ The script builds the app, starts the API at `127.0.0.1:8080`, and checks readin
 ./demo.sh --check
 ```
 
+Callback failure behavior can be demonstrated with an opt-in scenario:
+
+```sh
+./demo.sh retry
+./demo.sh dead-letter
+```
+
+- `retry` returns HTTP `429` once, waits for `Retry-After: 0`, then accepts the callback.
+- `dead-letter` returns HTTP `400`, so the delivery is permanently dead-lettered.
+- `success` is the default and preserves the normal end-to-end callback flow.
+
+When `--check` finishes, it prints a concise OpenTelemetry span summary from the local stdout exporter.
+
 With the demo running, open [http://127.0.0.1:8080](http://127.0.0.1:8080) for the local dashboard. Enter the demo bearer token, choose OAuth2 or mTLS, and submit an engagement to follow its reward, payout, and callback. The token is used for requests in the current page only and is not saved in browser storage.
 
 ![RewardFlow dashboard overview](docs/screenshots/dashboard-overview.png)
@@ -189,6 +202,7 @@ The `CAM-DEMO-001` campaign exercises OAuth2; `CAM-DEMO-MTLS-001` exercises mTLS
 | `REWARDFLOW_CALLBACK_MAX_ATTEMPTS` | `5` | Attempts before dead-lettering |
 | `REWARDFLOW_CALLBACK_CONCURRENCY` | `100` | Maximum concurrent callback attempts (1-1000) |
 | `REWARDFLOW_CALLBACK_MAX_TIMESTAMP_SKEW` | `5m` | Maximum age or future skew accepted by the mock receiver |
+| `REWARDFLOW_DEMO_CALLBACK_SCENARIO` | `success` | Demo callback behavior: `success`, `retry`, or `dead-letter` |
 
 ## Publisher Callback Contract
 

@@ -162,6 +162,21 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create first mock publisher: %w", err)
 	}
+	switch cfg.DemoCallbackScenario {
+	case "retry":
+		if err := mockPublisherOne.SetResponses(
+			callback.SimulatedResponse{StatusCode: http.StatusTooManyRequests, RetryAfter: "0"},
+			callback.SimulatedResponse{StatusCode: http.StatusOK},
+		); err != nil {
+			return fmt.Errorf("configure retry callback scenario: %w", err)
+		}
+	case "dead-letter":
+		if err := mockPublisherOne.SetResponses(
+			callback.SimulatedResponse{StatusCode: http.StatusBadRequest},
+		); err != nil {
+			return fmt.Errorf("configure dead-letter callback scenario: %w", err)
+		}
+	}
 	mockPublisherTwo, err := callback.NewSimulator(secondCallbackSecret, cfg.CallbackMaxTimestampSkew)
 	if err != nil {
 		return fmt.Errorf("create second mock publisher: %w", err)

@@ -26,6 +26,7 @@ const (
 	defaultCallbackConcurrency      = 100
 	maxCallbackConcurrency          = 1000
 	defaultCallbackMaxTimestampSkew = 5 * time.Minute
+	defaultDemoCallbackScenario     = "success"
 )
 
 type Config struct {
@@ -45,6 +46,7 @@ type Config struct {
 	CallbackMaxAttempts      int
 	CallbackConcurrency      int
 	CallbackMaxTimestampSkew time.Duration
+	DemoCallbackScenario     string
 }
 
 func Load() (Config, error) {
@@ -67,6 +69,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		CallbackMaxAttempts:      defaultCallbackMaxAttempts,
 		CallbackConcurrency:      defaultCallbackConcurrency,
 		CallbackMaxTimestampSkew: defaultCallbackMaxTimestampSkew,
+		DemoCallbackScenario:     defaultDemoCallbackScenario,
 	}
 
 	if value, ok := lookup("REWARDFLOW_HTTP_ADDR"); ok {
@@ -141,6 +144,14 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.CallbackMaxBackoff < cfg.CallbackInitialBackoff {
 		return Config{}, fmt.Errorf("REWARDFLOW_CALLBACK_MAX_BACKOFF must be at least the initial backoff")
+	}
+	if value, ok := lookup("REWARDFLOW_DEMO_CALLBACK_SCENARIO"); ok {
+		cfg.DemoCallbackScenario = strings.TrimSpace(strings.ToLower(value))
+	}
+	switch cfg.DemoCallbackScenario {
+	case "success", "retry", "dead-letter":
+	default:
+		return Config{}, fmt.Errorf("REWARDFLOW_DEMO_CALLBACK_SCENARIO must be success, retry, or dead-letter")
 	}
 
 	if value, ok := lookup("REWARDFLOW_SHUTDOWN_TIMEOUT"); ok {

@@ -25,6 +25,9 @@ func TestLoadFromLookupDefaults(t *testing.T) {
 	if cfg.DemoCallbackURL != "" || cfg.DemoCallbackSecret != "" {
 		t.Errorf("callback defaults = (%q, secret set %t), want local listener and generated secret", cfg.DemoCallbackURL, cfg.DemoCallbackSecret != "")
 	}
+	if cfg.DemoCallbackScenario != defaultDemoCallbackScenario {
+		t.Errorf("DemoCallbackScenario = %q, want %q", cfg.DemoCallbackScenario, defaultDemoCallbackScenario)
+	}
 	if cfg.CallbackConnectTimeout != defaultCallbackConnectTimeout ||
 		cfg.CallbackRequestTimeout != defaultCallbackRequestTimeout ||
 		cfg.CallbackInitialBackoff != defaultCallbackInitialBackoff ||
@@ -54,6 +57,7 @@ func TestLoadFromLookupConfiguredValues(t *testing.T) {
 		"REWARDFLOW_CALLBACK_MAX_ATTEMPTS":       "7",
 		"REWARDFLOW_CALLBACK_CONCURRENCY":        "24",
 		"REWARDFLOW_CALLBACK_MAX_TIMESTAMP_SKEW": "2m",
+		"REWARDFLOW_DEMO_CALLBACK_SCENARIO":      "retry",
 	}
 	cfg, err := LoadFromLookup(func(key string) (string, bool) {
 		value, ok := values[key]
@@ -88,6 +92,9 @@ func TestLoadFromLookupConfiguredValues(t *testing.T) {
 		cfg.CallbackMaxTimestampSkew != 2*time.Minute {
 		t.Errorf("callback retry configuration = %#v", cfg)
 	}
+	if cfg.DemoCallbackScenario != "retry" {
+		t.Errorf("DemoCallbackScenario = %q, want retry", cfg.DemoCallbackScenario)
+	}
 }
 
 func TestLoadFromLookupRejectsInvalidConfiguration(t *testing.T) {
@@ -117,6 +124,7 @@ func TestLoadFromLookupRejectsInvalidConfiguration(t *testing.T) {
 			"REWARDFLOW_CALLBACK_INITIAL_BACKOFF": "2s",
 			"REWARDFLOW_CALLBACK_MAX_BACKOFF":     "1s",
 		}},
+		{name: "invalid callback scenario", values: map[string]string{"REWARDFLOW_DEMO_CALLBACK_SCENARIO": "invalid"}},
 	}
 
 	for _, test := range tests {
