@@ -107,6 +107,10 @@ The script builds the app, starts the API at `127.0.0.1:8080`, and checks readin
 
 With the demo running, open [http://127.0.0.1:8080](http://127.0.0.1:8080) for the local dashboard. Enter the demo bearer token, choose OAuth2 or mTLS, and submit an engagement to follow its reward, payout, and callback. The token is used for requests in the current page only and is not saved in browser storage.
 
+![RewardFlow dashboard overview](docs/screenshots/dashboard-overview.png)
+
+See [UI-Journey.md](UI-Journey.md) for the complete dashboard walkthrough and responsive screenshots.
+
 The listen address can be changed with `REWARDFLOW_HTTP_ADDR`, for example:
 
 ```sh
